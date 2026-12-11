@@ -10,9 +10,10 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 from bot.config import Config, load_config
 from bot.db import Database
-from bot.handlers import admin, appeal, dialog, start, status
+from bot.handlers import admin, appeal, dialog, start, stats, status
 from bot.services.delivery import deliver_pending
 from bot.services.disk import DiskMonitor
+from bot.services.report import report_loop
 from bot.services.storage import DiskFullError, store_pending
 
 RETRY_INTERVAL_SEC = 300
@@ -41,6 +42,8 @@ def build_dispatcher(
     # private messages that nothing else handled.
     dp.include_routers(
         admin.router,
+        # Group commands (/masul, /hisobot) go before dialog: /masul is sent as a Reply.
+        stats.router,
         dialog.router,
         start.router,
         appeal.router,
@@ -98,6 +101,7 @@ async def main() -> None:
     tasks = [
         asyncio.create_task(retry_loop(bot, config, db, disk)),
         asyncio.create_task(disk_loop(bot, config, disk)),
+        asyncio.create_task(report_loop(bot, config, db)),
     ]
     try:
         await bot.delete_webhook(drop_pending_updates=False)

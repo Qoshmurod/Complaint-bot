@@ -18,6 +18,8 @@ Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite), optional Redis for FSM state
 | 9 | Local copies of files up to 20 MB with SHA-256, recorded on receipt | `services/storage.py` |
 | 10 | Disk usage alerts to the control group (80% / 90%), disk-full protection | `services/disk.py` |
 | 11 | FSM state in Redis when `REDIS_URL` is set (forms survive restarts) | `main.py` |
+| 12 | Responsible person per region; new appeals assigned automatically (`/masul`) | `handlers/stats.py`, `db.py` |
+| 13 | Weekly report every Monday + `/hisobot`: counts by region/district, rating with 🟢/🟡/🔴 | `services/report.py` |
 
 ## Setup
 
@@ -53,7 +55,8 @@ to use memory storage (fine for local testing).
 `/start` → consent → **📝 Murojaat yuborish** → region → district → anonymous/open →
 (name → phone) → text (20–3500 chars) → attachments (≤10) → preview → **Yuborish** → number `№000123`.
 
-Commands: `/start`, `/new`, `/status`, `/cancel`, `/help`; in group: `/id`.
+Commands: `/start`, `/new`, `/status`, `/cancel`, `/help`; in group: `/id`, `/masul`,
+`/masul_ochir`, `/hisobot`.
 
 **Write about this appeal.** `/status` (*📋 Mening murojaatlarim*) lists the citizen's
 last 10 appeals. Each open appeal gets a button *✍️ №000123 haqida yozish*. Pressing it
@@ -154,6 +157,72 @@ and hashes old files too.
 non-admin bot only sees replies to its own messages, so replies to an operator's earlier
 message would be missed.
 
+## Responsible persons and the weekly report
+
+### Who is responsible for a region
+
+Each of the 14 regions can have one responsible person (a Telegram account). Every new
+appeal from that region is assigned to them automatically (`appeals.assigned_to`,
+`assigned_at`). Only **administrators of the control group** can change assignments.
+
+| Command (in the control group) | What it does |
+|---|---|
+| `/masul` | Lists the 14 regions, their codes and current responsible persons. |
+| `/masul` as a **Reply** to the person's message | Shows region buttons; tap the region. |
+| `/masul qsh` as a Reply | Sets the person for that region at once. |
+| `/masul qsh 123456789` | Sets by Telegram id (the person must be in the group for their name to show). |
+| `/masul_ochir qsh` | Removes the region's responsible person. |
+
+The region can be given by code (`qsh`, `sam`, ...) or by the start of its name
+(`qashqadaryo`, `"toshkent sh"`). Bots can't be made responsible.
+
+When a person is set for a region, the region's appeals that have nobody yet (old ones
+too) go to them, and still-open appeals of the previous person move to them. Closed
+appeals keep whoever handled them, so their rating stays theirs. After `/masul_ochir`,
+new appeals of that region stay unassigned (listed separately in the report).
+
+### Deadlines and colours
+
+The deadline is `DEADLINE_DAYS` (default **15**) days after the appeal was received.
+An appeal is closed when its status becomes *Hal qilindi* or *Rad etildi*
+(`appeals.closed_at`; reopening clears it).
+
+| Colour | Meaning |
+|---|---|
+| 🟢 | closed on or before the deadline |
+| 🟡 | closed, or still open, up to `DEADLINE_GRACE_DAYS` (default 3) days past the deadline |
+| 🔴 | closed, or still open, more than `DEADLINE_GRACE_DAYS` days past the deadline |
+| ⏳ | still open and within the deadline: in progress, not counted against anyone |
+
+Score = share of 🟢 among 🟢+🟡+🔴. The rating is sorted by score, then fewer 🔴.
+
+### Weekly report and `/hisobot`
+
+Every Monday at `WEEKLY_REPORT_TIME` (default 09:00, in `TIMEZONE`) the bot posts to the
+control group:
+
+- the number of appeals received in the past week (Monday–Sunday, local time);
+- the same by region and by district (busiest first);
+- the responsible-person rating with 🟢/🟡/🔴/⏳ counts and score. The rating covers
+  appeals received in the last `RATING_DAYS` (default 90) days, with colours as of the
+  moment the report is made; persons with nothing rated yet and appeals with no
+  responsible person are listed separately.
+
+Long reports are split into several messages (Telegram's 4096-character limit). The bot
+records which week it has sent, so a restart never posts it twice; if the bot was down at
+report time and comes back within 12 hours, it sends the report then, otherwise that
+week is skipped. `WEEKLY_REPORT_WEEKDAY` (0 = Monday) changes the day.
+
+Any member of the control group can ask for a report:
+
+- `/hisobot`: last 7 days up to now, rating over the last `RATING_DAYS` days;
+- `/hisobot 01.11.2026 30.11.2026`: that period (both dates included, up to 366 days);
+  the rating covers appeals received in the same period.
+
+An existing database is upgraded on start: `appeals` gets `assigned_to`, `assigned_at`
+and `closed_at` (already closed appeals get `closed_at` = their last status change), and
+the tables `responsibles`, `staff` and `bot_settings` are created.
+
 ## Security & privacy
 
 - Anonymous appeals: name/phone are never stored (enforced by a DB `CHECK`), and nothing
@@ -196,3 +265,6 @@ appeals and the daily limit are enforced, messages without Reply ask which appea
 old databases migrate, and no operator name or citizen identity crosses sides.
 `tests/test_features.py` covers disk alerts and disk-full handling, local copies with
 SHA-256 (appeal attachments and two-way message files), the "write about this appeal" button, and FSM state stored as JSON (Redis).
+`tests/test_stats.py` covers automatic assignment, the deadline colours at their
+boundaries, the weekly report contents and message splitting, the Monday trigger (sent
+once, retried after a failure, skipped when stale), and the `/masul` and `/hisobot` commands.

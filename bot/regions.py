@@ -107,3 +107,32 @@ def district_name(code: str, idx: int) -> str | None:
     if not item or not 0 <= idx < len(item[1]):
         return None
     return item[1][idx]
+
+
+def region_code(name: str) -> str | None:
+    """Code of the region whose display name is `name` (appeals store the name)."""
+    for code, (region, _) in REGIONS.items():
+        if region == name:
+            return code
+    return None
+
+
+def _norm(text: str) -> str:
+    # Users type the apostrophe in several ways: o'/o‘/o`/oʻ.
+    for ch in "‘’`ʻʼ":
+        text = text.replace(ch, "'")
+    return text.strip().lower()
+
+
+def find_region(query: str) -> str | None:
+    """Region code from a code ("qsh") or the start of a name ("qashqadaryo").
+
+    Returns None when nothing or more than one region matches.
+    """
+    q = _norm(query)
+    if not q:
+        return None
+    if q in REGIONS:
+        return q
+    hits = [code for code, (name, _) in REGIONS.items() if _norm(name).startswith(q)]
+    return hits[0] if len(hits) == 1 else None

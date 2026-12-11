@@ -216,3 +216,64 @@ STATUSES: dict[str, str] = {
     "resolved": "✅ Hal qilindi",
     "rejected": "❌ Rad etildi",
 }
+
+# --- weekly report and responsible persons (control group) -------------------
+REPORT_WEEKLY = "Haftalik hisobot"
+REPORT_ON_DEMAND = "Murojaatlar hisoboti"
+REPORT_TITLE = "📊 <b>{title}</b>"
+REPORT_PERIOD = "🗓 {period}"
+REPORT_TOTAL = "📨 <b>Jami murojaatlar:</b> {total} ta"
+REPORT_BY_REGION = "📍 <b>Viloyat va tumanlar kesimida:</b>"
+REPORT_REGION_LINE = "<b>{region}</b> — {count} ta"
+REPORT_DISTRICT_LINE = "   • {district} — {count}"
+REPORT_RATING_TITLE = "🏆 <b>Mas'ullar reytingi</b>"
+REPORT_RATING_NOTE = (
+    "<i>{period} davrida kelgan murojaatlar, holat {made_at} bo'yicha. "
+    "Muddat: {days} kun.</i>"
+)
+REPORT_LEGEND = (
+    "🟢 muddatida · 🟡 {grace} kungacha kechikkan · 🔴 {grace} kundan ko'p kechikkan · "
+    "⏳ muddati tugamagan"
+)
+REPORT_COUNTS = "🟢 {green} · 🟡 {yellow} · 🔴 {red} · ⏳ {open}"
+REPORT_PERSON_LINE = "{place}. <b>{name}</b> — {region}"
+REPORT_PERSON_SCORE = "   {counts} — <b>{percent}%</b>"
+REPORT_NOT_RATED = "⏳ <b>Hali baholanmagan</b> (muddati tugagan murojaat yo'q):"
+REPORT_NOT_RATED_LINE = "• {name} — {region}: {counts}"
+REPORT_UNASSIGNED = "⚠️ <b>Mas'ul belgilanmagan murojaatlar:</b>"
+REPORT_UNASSIGNED_LINE = "• {region}: {counts}"
+REPORT_NO_RESPONSIBLES = "Mas'ullar hali belgilanmagan. Belgilash: /masul"
+REPORT_BAD_ARGS = (
+    "Format: <code>/hisobot</code> (so'nggi 7 kun) yoki "
+    "<code>/hisobot 01.11.2026 30.11.2026</code> (sanalar kiritilgan holda)."
+)
+REPORT_RANGE_TOO_LONG = "Davr {max} kundan oshmasin."
+
+MASUL_HELP = (
+    "👮 <b>Viloyat mas'ullari</b>\n"
+    "{list}\n\n"
+    "<b>Belgilash:</b> mas'ul xodimning guruhdagi istalgan xabariga javob (Reply) qilib "
+    "<code>/masul</code> yozing va viloyatni tanlang. Yoki darhol: "
+    "<code>/masul qsh</code> (Reply bilan) yoki <code>/masul qsh 123456789</code> "
+    "(Telegram ID bilan).\n"
+    "<b>Olib tashlash:</b> <code>/masul_ochir qsh</code>\n"
+    "Viloyat kodlari: {codes}"
+)
+MASUL_LIST_LINE = "• {region} (<code>{code}</code>): {name}"
+MASUL_NONE = "<i>belgilanmagan</i>"
+MASUL_PICK_REGION = "👮 <b>{name}</b> qaysi viloyat uchun mas'ul bo'ladi?"
+MASUL_SET = (
+    "✅ <b>{region}</b> mas'uli: <b>{name}</b>.\n"
+    "Yangi murojaatlar avtomatik unga biriktiriladi. "
+    "Biriktirildi: {assigned} ta, oldingi mas'uldan o'tkazildi (ochiq): {moved} ta."
+)
+MASUL_REMOVED = "🗑 <b>{region}</b> mas'uli olib tashlandi. Yangi murojaatlar biriktirilmaydi."
+MASUL_NOT_SET = "<b>{region}</b> uchun mas'ul belgilanmagan edi."
+MASUL_CANCELLED = "Bekor qilindi."
+MASUL_ADMINS_ONLY = "Mas'ullarni faqat guruh administratorlari belgilaydi."
+MASUL_BAD_REGION = "Viloyat topilmadi: «{query}». Kodlar: {codes}"
+MASUL_NEED_TARGET = (
+    "Kimni belgilash kerak? Xodimning xabariga javob (Reply) qilib yozing yoki "
+    "Telegram ID ni qo'shing: <code>/masul {code} 123456789</code>"
+)
+MASUL_NO_BOTS = "Botni mas'ul qilib bo'lmaydi."

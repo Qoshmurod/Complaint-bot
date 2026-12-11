@@ -35,6 +35,15 @@ class Config:
     disk_min_free_mb: int = 500
     # When set, FSM state (half-filled forms) lives in Redis and survives restarts.
     redis_url: str | None = None
+    # Deadline to resolve an appeal, counted from the moment it was received.
+    deadline_days: int = 15
+    # Closed (or still open) up to this many days past the deadline: yellow; more: red.
+    deadline_grace_days: int = 3
+    # The rating in the weekly report covers appeals received in the last N days.
+    rating_days: int = 90
+    # Weekly report to the control group: weekday (0 = Monday) and local time HH:MM.
+    weekly_report_weekday: int = 0
+    weekly_report_time: str = "09:00"
 
 
 def _thresholds(raw: str) -> tuple[int, ...]:
@@ -42,6 +51,23 @@ def _thresholds(raw: str) -> tuple[int, ...]:
     if not values or any(not 0 < v < 100 for v in values):
         raise RuntimeError("DISK_ALERT_THRESHOLDS must be percentages 1-99, e.g. 80,90")
     return tuple(values)
+
+
+def _hhmm(raw: str) -> str:
+    try:
+        hh, mm = (int(x) for x in raw.strip().split(":"))
+    except ValueError:
+        raise RuntimeError("WEEKLY_REPORT_TIME must be HH:MM, e.g. 09:00") from None
+    if not (0 <= hh < 24 and 0 <= mm < 60):
+        raise RuntimeError("WEEKLY_REPORT_TIME must be HH:MM, e.g. 09:00")
+    return f"{hh:02d}:{mm:02d}"
+
+
+def _positive(name: str, default: str, minimum: int = 1) -> int:
+    value = int(os.getenv(name, default))
+    if value < minimum:
+        raise RuntimeError(f"{name} must be at least {minimum}")
+    return value
 
 
 def load_config() -> Config:
@@ -65,4 +91,16 @@ def load_config() -> Config:
         disk_check_interval_sec=int(os.getenv("DISK_CHECK_INTERVAL_SEC", "300")),
         disk_min_free_mb=int(os.getenv("DISK_MIN_FREE_MB", "500")),
         redis_url=os.getenv("REDIS_URL", "").strip() or None,
+        deadline_days=_positive("DEADLINE_DAYS", "15"),
+        deadline_grace_days=_positive("DEADLINE_GRACE_DAYS", "3", minimum=0),
+        rating_days=_positive("RATING_DAYS", "90"),
+        weekly_report_weekday=_weekday(os.getenv("WEEKLY_REPORT_WEEKDAY", "0")),
+        weekly_report_time=_hhmm(os.getenv("WEEKLY_REPORT_TIME", "09:00")),
     )
+
+
+def _weekday(raw: str) -> int:
+    value = int(raw)
+    if not 0 <= value <= 6:
+        raise RuntimeError("WEEKLY_REPORT_WEEKDAY must be 0 (Monday) to 6 (Sunday)")
+    return value

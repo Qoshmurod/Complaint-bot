@@ -6,6 +6,7 @@ from pathlib import Path
 
 import aiosqlite
 
+from bot.regions import REGIONS, region_code
 from bot.texts import STATUSES
 
 # Kept separate so the table can be rebuilt when its CHECK constraint changes.
@@ -24,6 +25,12 @@ CREATE TABLE IF NOT EXISTS {name} (
     created_at       TEXT    NOT NULL,
     updated_at       TEXT    NOT NULL,
     group_message_id INTEGER,
+    -- Responsible person (Telegram id) of the appeal's region, set when it is created
+    -- or when a responsible person is first set for the region.
+    assigned_to      INTEGER,
+    assigned_at      TEXT,
+    -- When the appeal was resolved/rejected; NULL while it is open. Used for deadlines.
+    closed_at        TEXT,
     -- Anonymous appeals must never carry personal data.
     CHECK (is_anonymous = 0 OR (full_name IS NULL AND phone IS NULL))
 );
@@ -72,6 +79,27 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_appeal ON messages (appeal_id, direction, created_at);
 
+-- One responsible person per region (region code from bot/regions.py).
+CREATE TABLE IF NOT EXISTS responsibles (
+    region_code TEXT    PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    set_by      INTEGER,
+    set_at      TEXT    NOT NULL
+);
+
+-- Display names of staff (responsible persons), as they were when last set.
+CREATE TABLE IF NOT EXISTS staff (
+    user_id    INTEGER PRIMARY KEY,
+    name       TEXT    NOT NULL,
+    updated_at TEXT    NOT NULL
+);
+
+-- Small key/value store (e.g. which weekly report was already sent).
+CREATE TABLE IF NOT EXISTS bot_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 -- Every Telegram message (in either chat) that belongs to a conversation, so a reply
 -- to any of them can be routed back to its appeal.
 CREATE TABLE IF NOT EXISTS message_refs (
@@ -111,6 +139,11 @@ MESSAGE_STORAGE_COLUMNS = {
     ),
 }
 STORE_MAX_ATTEMPTS = 5
+APPEAL_ASSIGNMENT_COLUMNS = {
+    "assigned_to": "INTEGER",
+    "assigned_at": "TEXT",
+    "closed_at": "TEXT",
+}
 # Tables whose rows carry a Telegram file that is downloaded and hashed.
 FILE_TABLES = ("attachments", "messages")
 
@@ -180,6 +213,9 @@ class Appeal:
     created_at: datetime
     updated_at: datetime
     group_message_id: int | None
+    assigned_to: int | None = None
+    assigned_at: datetime | None = None
+    closed_at: datetime | None = None
 
     @property
     def number(self) -> str:
@@ -205,7 +241,33 @@ class Appeal:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             group_message_id=row["group_message_id"],
+            assigned_to=row["assigned_to"],
+            assigned_at=_dt(row["assigned_at"]),
+            closed_at=_dt(row["closed_at"]),
         )
+
+
+def _dt(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
+
+
+@dataclass(frozen=True)
+class Responsible:
+    region_code: str
+    user_id: int
+    name: str
+    set_at: datetime
+
+
+@dataclass(frozen=True)
+class AppealRow:
+    """The fields the weekly report needs."""
+
+    region: str
+    district: str
+    assigned_to: int | None
+    created_at: datetime
+    closed_at: datetime | None
 
 
 def _attachment(r: aiosqlite.Row) -> Attachment:
@@ -255,6 +317,10 @@ class Database:
         its status list lacks 'info_needed'. Data and ids are kept.
         """
         await self._migrate_attachments()
+        await self._migrate_appeals_status()
+        await self._migrate_assignment()
+
+    async def _migrate_appeals_status(self) -> None:
         async with self.conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'appeals'"
         ) as cur:
@@ -286,6 +352,43 @@ class Database:
             raise
         finally:
             await self.conn.execute("PRAGMA foreign_keys = ON")
+
+    async def _migrate_assignment(self) -> None:
+        """Add assigned_to / assigned_at / closed_at to `appeals`.
+
+        Appeals that are already closed get closed_at = updated_at (the last status change,
+        which is when they were closed). Unassigned appeals get their region's current
+        responsible person, if one is set.
+        """
+        await self._add_columns("appeals", APPEAL_ASSIGNMENT_COLUMNS)
+        # Idempotent: set_status always fills closed_at, so only old rows match.
+        closed = ",".join(f"'{s}'" for s in sorted(CLOSED_STATUSES))
+        await self.conn.execute(
+            f"UPDATE appeals SET closed_at = updated_at "
+            f"WHERE closed_at IS NULL AND status IN ({closed})"
+        )
+        await self.conn.commit()
+        await self.conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_appeals_created ON appeals (created_at)"
+        )
+        await self.conn.commit()
+        async with self.conn.execute("SELECT region_code, user_id FROM responsibles") as cur:
+            rows = await cur.fetchall()
+        for row in rows:
+            await self._assign_unassigned(row["region_code"], row["user_id"])
+
+    async def _add_columns(self, table: str, columns: dict[str, str]) -> bool:
+        async with self.conn.execute(f"PRAGMA table_info({table})") as cur:
+            have = {r["name"] for r in await cur.fetchall()}
+        missing = [(n, t) for n, t in columns.items() if n not in have]
+        try:
+            for name, decl in missing:
+                await self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+            await self.conn.commit()
+        except Exception:
+            await self.conn.rollback()
+            raise
+        return bool(missing)
 
     async def _migrate_attachments(self) -> None:
         """Add the local storage / SHA-256 columns to `attachments` and `messages`.
@@ -369,13 +472,25 @@ class Database:
         if is_anonymous:
             full_name = phone = None
         now = utcnow().isoformat()
+        code = region_code(region)
         async with self._write_lock:
             try:
+                # Auto-assign to the region's responsible person, if one is set.
+                assignee = None
+                if code is not None:
+                    async with self.conn.execute(
+                        "SELECT user_id FROM responsibles WHERE region_code = ?", (code,)
+                    ) as c:
+                        row = await c.fetchone()
+                    assignee = row["user_id"] if row else None
                 cur = await self.conn.execute(
                     "INSERT INTO appeals (user_id, is_anonymous, region, district, full_name, "
-                    "phone, body, status, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
-                    (user_id, int(is_anonymous), region, district, full_name, phone, body, now, now),
+                    "phone, body, status, created_at, updated_at, assigned_to, assigned_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?, ?, ?)",
+                    (
+                        user_id, int(is_anonymous), region, district, full_name, phone, body,
+                        now, now, assignee, now if assignee is not None else None,
+                    ),
                 )
                 appeal_id = cur.lastrowid
                 await self.conn.executemany(
@@ -475,10 +590,16 @@ class Database:
         """Update status. Returns the updated appeal, or None if nothing changed."""
         if status not in STATUSES:
             raise ValueError(f"Unknown status: {status}")
+        now = utcnow().isoformat()
+        # closed_at: set when the appeal is closed, kept when it moves between the two
+        # closed statuses, cleared when it is reopened.
+        closed_at = now if status in CLOSED_STATUSES else None
         async with self._write_lock:
             cur = await self.conn.execute(
-                "UPDATE appeals SET status = ?, updated_at = ? WHERE id = ? AND status <> ?",
-                (status, utcnow().isoformat(), appeal_id, status),
+                "UPDATE appeals SET status = ?, updated_at = ?, "
+                "closed_at = CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(closed_at, ?) END "
+                "WHERE id = ? AND status <> ?",
+                (status, now, closed_at, closed_at, appeal_id, status),
             )
             await self.conn.commit()
         if cur.rowcount == 0:
@@ -602,3 +723,134 @@ class Database:
                 )
                 for r in await cur.fetchall()
             ]
+
+    # --- responsible persons ------------------------------------------------
+    async def _assign_unassigned(self, code: str, user_id: int) -> int:
+        """Give the region's unassigned appeals to `user_id`. Caller holds the lock."""
+        name = REGIONS[code][0] if code in REGIONS else None
+        if name is None:
+            return 0
+        cur = await self.conn.execute(
+            "UPDATE appeals SET assigned_to = ?, assigned_at = ? "
+            "WHERE region = ? AND assigned_to IS NULL",
+            (user_id, utcnow().isoformat(), name),
+        )
+        await self.conn.commit()
+        return cur.rowcount
+
+    async def save_staff_name(self, user_id: int, name: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                "INSERT INTO staff (user_id, name, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT (user_id) DO UPDATE SET name = excluded.name, "
+                "updated_at = excluded.updated_at",
+                (user_id, name, utcnow().isoformat()),
+            )
+            await self.conn.commit()
+
+    async def set_responsible(
+        self, code: str, user_id: int, name: str, set_by: int | None
+    ) -> tuple[int, int]:
+        """Make `user_id` the responsible person of region `code`.
+
+        Unassigned appeals of the region (old ones too) and its still-open appeals of a
+        previous responsible person go to `user_id`; closed appeals keep whoever had them.
+        Returns (newly assigned, moved from the previous person).
+        """
+        if code not in REGIONS:
+            raise ValueError(f"Unknown region: {code}")
+        region = REGIONS[code][0]
+        closed = ",".join(f"'{s}'" for s in sorted(CLOSED_STATUSES))
+        now = utcnow().isoformat()
+        async with self._write_lock:
+            try:
+                await self.conn.execute(
+                    "INSERT INTO staff (user_id, name, updated_at) VALUES (?, ?, ?) "
+                    "ON CONFLICT (user_id) DO UPDATE SET name = excluded.name, "
+                    "updated_at = excluded.updated_at",
+                    (user_id, name, now),
+                )
+                await self.conn.execute(
+                    "INSERT INTO responsibles (region_code, user_id, set_by, set_at) "
+                    "VALUES (?, ?, ?, ?) ON CONFLICT (region_code) DO UPDATE SET "
+                    "user_id = excluded.user_id, set_by = excluded.set_by, set_at = excluded.set_at",
+                    (code, user_id, set_by, now),
+                )
+                moved = await self.conn.execute(
+                    f"UPDATE appeals SET assigned_to = ?, assigned_at = ? "
+                    f"WHERE region = ? AND assigned_to IS NOT NULL AND assigned_to <> ? "
+                    f"AND status NOT IN ({closed})",
+                    (user_id, now, region, user_id),
+                )
+                moved_count = moved.rowcount
+                await self.conn.commit()
+            except Exception:
+                await self.conn.rollback()
+                raise
+            assigned = await self._assign_unassigned(code, user_id)
+        return assigned, moved_count
+
+    async def remove_responsible(self, code: str) -> bool:
+        """New appeals of the region stay unassigned; existing ones keep their person."""
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                "DELETE FROM responsibles WHERE region_code = ?", (code,)
+            )
+            await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def list_responsibles(self) -> dict[str, Responsible]:
+        async with self.conn.execute(
+            "SELECT r.region_code, r.user_id, r.set_at, "
+            "COALESCE(s.name, 'ID ' || r.user_id) AS name "
+            "FROM responsibles r LEFT JOIN staff s ON s.user_id = r.user_id"
+        ) as cur:
+            return {
+                r["region_code"]: Responsible(
+                    r["region_code"], r["user_id"], r["name"],
+                    datetime.fromisoformat(r["set_at"]),
+                )
+                for r in await cur.fetchall()
+            }
+
+    async def staff_names(self) -> dict[int, str]:
+        async with self.conn.execute("SELECT user_id, name FROM staff") as cur:
+            return {r["user_id"]: r["name"] for r in await cur.fetchall()}
+
+    # --- reports -------------------------------------------------------------
+    async def appeals_between(self, start: datetime, end: datetime) -> list[AppealRow]:
+        """Appeals received in [start, end)."""
+        async with self.conn.execute(
+            "SELECT region, district, assigned_to, created_at, closed_at FROM appeals "
+            "WHERE created_at >= ? AND created_at < ? ORDER BY id",
+            (_iso(start), _iso(end)),
+        ) as cur:
+            return [
+                AppealRow(
+                    r["region"], r["district"], r["assigned_to"],
+                    datetime.fromisoformat(r["created_at"]), _dt(r["closed_at"]),
+                )
+                for r in await cur.fetchall()
+            ]
+
+    # --- settings -------------------------------------------------------------
+    async def get_setting(self, key: str) -> str | None:
+        async with self.conn.execute(
+            "SELECT value FROM bot_settings WHERE key = ?", (key,)
+        ) as cur:
+            row = await cur.fetchone()
+            return row["value"] if row else None
+
+    async def set_setting(self, key: str, value: str) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                "INSERT INTO bot_settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+            await self.conn.commit()
+
+
+def _iso(moment: datetime) -> str:
+    """Same format as stored timestamps (UTC, seconds, +00:00), so strings compare."""
+    return moment.astimezone(timezone.utc).replace(microsecond=0).isoformat()

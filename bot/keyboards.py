@@ -49,6 +49,11 @@ class StatusCb(CallbackData, prefix="st"):
     status: str
 
 
+class MasulCb(CallbackData, prefix="ms"):
+    code: str  # region code, or "x" to cancel
+    uid: int  # Telegram id of the person being made responsible
+
+
 def consent_kb() -> InlineKeyboardMarkup:
     b = InlineKeyboardBuilder()
     b.button(text="✅ Roziman", callback_data=ConsentCb(agree="1"))
@@ -164,3 +169,13 @@ def write_kb() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text=texts.BTN_WRITE_DONE)]], resize_keyboard=True
     )
+
+
+def masul_regions_kb(uid: int) -> InlineKeyboardMarkup:
+    """Region picker for making `uid` the responsible person (control group)."""
+    b = InlineKeyboardBuilder()
+    for code, (name, _) in REGIONS.items():
+        b.button(text=name, callback_data=MasulCb(code=code, uid=uid))
+    b.button(text=texts.BTN_CANCEL, callback_data=MasulCb(code="x", uid=uid))
+    b.adjust(2)
+    return b.as_markup()
