@@ -7,10 +7,11 @@ Security notes:
 """
 import logging
 from html import escape
+from pathlib import PurePosixPath
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
-from aiogram.types import InputMediaPhoto, InputMediaVideo, ReplyParameters
+from aiogram.types import BufferedInputFile, InputMediaPhoto, InputMediaVideo, ReplyParameters
 
 from bot import texts
 from bot.config import Config
@@ -21,6 +22,24 @@ log = logging.getLogger(__name__)
 
 ALBUM_KINDS = {"photo", "video"}
 CAPTION_LIMIT = 1024
+# Kinds whose original file name / audio tags Telegram shows to the group.
+RENAME_KINDS = {"document", "audio"}
+# Bot API getFile limit: larger files cannot be downloaded and re-uploaded.
+MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
+
+
+def truncate_utf16(text: str, limit: int) -> str:
+    """Cut text to `limit` UTF-16 code units (how Telegram counts length)."""
+    if len(text.encode("utf-16-le")) // 2 <= limit:
+        return text
+    out, used = [], 0
+    for ch in text:
+        size = 2 if ord(ch) > 0xFFFF else 1
+        if used + size > limit:
+            break
+        out.append(ch)
+        used += size
+    return "".join(out)
 
 
 def local_time(appeal: Appeal, tz: str) -> str:
@@ -54,24 +73,77 @@ def format_group_message(
 
 
 def _caption(att: Attachment, number: str) -> str:
-    base = f"№{number}"
+    # Truncate the raw text first, then escape: cutting an escaped string could
+    # split an HTML entity (e.g. "&am") and Telegram would reject the message.
+    raw = f"№{number}"
     if att.caption:
-        base += "\n" + escape(att.caption)
-    return base[:CAPTION_LIMIT]
+        raw += "\n" + att.caption
+    return escape(truncate_utf16(raw, CAPTION_LIMIT))
+
+
+async def _neutral_file(bot: Bot, file_id: str, stem: str) -> BufferedInputFile:
+    """Download a file and wrap it under a neutral name.
+
+    Re-sending by file_id keeps the original file name (and audio title/performer),
+    which can identify an anonymous sender. Only the extension is kept.
+    """
+    file = await bot.get_file(file_id)
+    if file.file_size and file.file_size > MAX_DOWNLOAD_BYTES:
+        raise ValueError("file too large to anonymise")
+    data = await bot.download_file(file.file_path)
+    suffix = PurePosixPath(file.file_path or "").suffix[:10]
+    return BufferedInputFile(data.read(), filename=f"{stem}{suffix}")
+
+
+async def _send_one(
+    bot: Bot, chat_id: int, a: Attachment, cap: str, reply: ReplyParameters, stem: str | None
+) -> None:
+    if stem is not None and a.kind in RENAME_KINDS:
+        # Sent as a plain document so Telegram shows only the neutral name.
+        await bot.send_document(
+            chat_id,
+            await _neutral_file(bot, a.file_id, stem),
+            caption=cap,
+            reply_parameters=reply,
+            disable_content_type_detection=True,
+        )
+    elif a.kind == "photo":
+        await bot.send_photo(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+    elif a.kind == "video":
+        await bot.send_video(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+    elif a.kind == "document":
+        await bot.send_document(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+    elif a.kind == "voice":
+        await bot.send_voice(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+    elif a.kind == "audio":
+        await bot.send_audio(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+    elif a.kind == "video_note":
+        await bot.send_video_note(chat_id, a.file_id, reply_parameters=reply)
 
 
 async def send_attachments(
-    bot: Bot, chat_id: int, reply_to: int, number: str, attachments: list[Attachment]
-) -> None:
+    bot: Bot,
+    chat_id: int,
+    reply_to: int,
+    number: str,
+    attachments: list[Attachment],
+    anonymous: bool = False,
+) -> int:
+    """Send attachments as replies to the header. Returns how many failed.
+
+    A failure of one item never stops the others.
+    """
     reply = ReplyParameters(message_id=reply_to, allow_sending_without_reply=True)
     album = [a for a in attachments if a.kind in ALBUM_KINDS]
     others = [a for a in attachments if a.kind not in ALBUM_KINDS]
+    singles: list[Attachment] = []
+    failed = 0
 
     # Photos/videos as albums (Telegram allows 2..10 items per album).
     for i in range(0, len(album), 10):
         chunk = album[i : i + 10]
         if len(chunk) == 1:
-            others.insert(0, chunk[0])
+            singles.append(chunk[0])
             continue
         media = [
             (InputMediaPhoto if a.kind == "photo" else InputMediaVideo)(
@@ -79,22 +151,20 @@ async def send_attachments(
             )
             for a in chunk
         ]
-        await bot.send_media_group(chat_id, media=media, reply_parameters=reply)
+        try:
+            await bot.send_media_group(chat_id, media=media, reply_parameters=reply)
+        except Exception:
+            log.exception("Album of appeal %s failed, sending items one by one", number)
+            singles.extend(chunk)
 
-    for a in others:
-        cap = _caption(a, number)
-        if a.kind == "photo":
-            await bot.send_photo(chat_id, a.file_id, caption=cap, reply_parameters=reply)
-        elif a.kind == "video":
-            await bot.send_video(chat_id, a.file_id, caption=cap, reply_parameters=reply)
-        elif a.kind == "document":
-            await bot.send_document(chat_id, a.file_id, caption=cap, reply_parameters=reply)
-        elif a.kind == "voice":
-            await bot.send_voice(chat_id, a.file_id, caption=cap, reply_parameters=reply)
-        elif a.kind == "audio":
-            await bot.send_audio(chat_id, a.file_id, caption=cap, reply_parameters=reply)
-        elif a.kind == "video_note":
-            await bot.send_video_note(chat_id, a.file_id, reply_parameters=reply)
+    for idx, a in enumerate(singles + others, start=1):
+        stem = f"murojaat_{number}_{idx}" if anonymous else None
+        try:
+            await _send_one(bot, chat_id, a, _caption(a, number), reply, stem)
+        except Exception:
+            log.exception("Attachment %s of appeal %s failed", idx, number)
+            failed += 1
+    return failed
 
 
 async def deliver(bot: Bot, config: Config, db: Database, appeal: Appeal) -> None:
@@ -108,15 +178,24 @@ async def deliver(bot: Bot, config: Config, db: Database, appeal: Appeal) -> Non
     # Mark as delivered right after the header so a retry never duplicates it.
     await db.set_group_message(appeal.id, header.message_id)
     try:
-        await send_attachments(
-            bot, config.admin_group_id, header.message_id, appeal.number, attachments
+        failed = await send_attachments(
+            bot,
+            config.admin_group_id,
+            header.message_id,
+            appeal.number,
+            attachments,
+            anonymous=appeal.is_anonymous,
         )
     except Exception:
         log.exception("Failed to deliver attachments of appeal %s", appeal.id)
+        failed = len(attachments)
+    if failed:
         await bot.send_message(
             config.admin_group_id,
-            f"⚠️ №{appeal.number}: ilovalarning bir qismini yuborib bo'lmadi.",
-            reply_parameters=ReplyParameters(message_id=header.message_id),
+            f"⚠️ №{appeal.number}: {failed} ta ilovani yuborib bo'lmadi.",
+            reply_parameters=ReplyParameters(
+                message_id=header.message_id, allow_sending_without_reply=True
+            ),
         )
 
 

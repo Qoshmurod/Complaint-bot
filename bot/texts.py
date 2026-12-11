@@ -85,8 +85,16 @@ ANON_FILE_HINT = (
     "yuboring — fayl ichida joylashuv (GPS) va qurilma ma'lumotlari saqlanib qolishi mumkin.</i>"
 )
 ATTACHMENT_ADDED = "📎 Qabul qilindi: {count}/{max}"
-ATTACHMENT_LIMIT = "Ilovalar soni chegarasiga yetildi ({max}). «✅ Davom etish» ni bosing."
+ATTACHMENT_LIMIT = (
+    "⚠️ Ilovalar soni chegarasiga yetildi ({max}), ortiqcha fayllar qabul qilinmadi. "
+    "«✅ Davom etish» ni bosing."
+)
 ATTACHMENT_HINT = "Fayl yuboring yoki «✅ Davom etish» ni bosing."
+ATTACHMENT_TOO_LATE = "Bu fayl qabul qilinmadi: ilovalar bosqichi yakunlangan."
+ANON_FILE_TOO_BIG = (
+    "Anonim murojaatda 20 MB dan katta hujjat yoki audio qabul qilinmaydi: "
+    "fayl nomi orqali shaxsingiz aniqlanishi mumkin. Kichikroq fayl yuboring."
+)
 
 PREVIEW = (
     "🔎 <b>Murojaatni tekshiring:</b>\n\n"

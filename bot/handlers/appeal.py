@@ -29,7 +29,7 @@ from bot.keyboards import (
     type_kb,
 )
 from bot.regions import district_name, region_name
-from bot.services.delivery import deliver
+from bot.services.delivery import MAX_DOWNLOAD_BYTES, RENAME_KINDS, deliver
 from bot.states import AppealForm
 
 log = logging.getLogger(__name__)
@@ -69,6 +69,11 @@ def extract_attachment(m: Message) -> Attachment | None:
     if m.video_note:
         return Attachment("video_note", m.video_note.file_id, None)
     return None
+
+
+def _file_size(m: Message) -> int:
+    obj = m.document or m.audio
+    return (obj.file_size or 0) if obj else 0
 
 
 # --- cancel (any state) ----------------------------------------------------
@@ -247,18 +252,40 @@ async def on_attachment(message: Message, state: FSMContext, config: Config) -> 
     att = extract_attachment(message)
     if att is None:
         return
+    album = message.media_group_id
     async with _locks[message.from_user.id]:
+        # The state filter ran before we got the lock: «Davom etish» may have been
+        # pressed meanwhile. Re-check so late files never slip in after the preview.
+        current = await state.get_state()
+        if current != AppealForm.attachments.state:
+            if current == AppealForm.confirm.state:
+                data = await state.get_data()
+                if album is None or album != data.get("late_album"):
+                    await message.answer(texts.ATTACHMENT_TOO_LATE)
+                await state.update_data(late_album=album)
+            return
         data = await state.get_data()
-        items: list[dict] = data.get("attachments", [])
+        if (
+            data.get("anonymous")
+            and att.kind in RENAME_KINDS
+            and _file_size(message) > MAX_DOWNLOAD_BYTES
+        ):
+            # Too big to re-upload under a neutral name, so the original file
+            # name would reach the group.
+            await message.answer(texts.ANON_FILE_TOO_BIG)
+            return
+        items: list[dict] = list(data.get("attachments", []))
         if len(items) >= config.max_attachments:
-            if message.media_group_id is None or message.media_group_id != data.get("last_album"):
+            # Warn once per album (or per single file), even if the album crossed
+            # the limit part-way, so dropped files are never silent.
+            if album is None or album != data.get("limit_album"):
                 await message.answer(texts.ATTACHMENT_LIMIT.format(max=config.max_attachments))
-            await state.update_data(last_album=message.media_group_id)
+            await state.update_data(limit_album=album, last_album=album)
             return
         items.append({"kind": att.kind, "file_id": att.file_id, "caption": att.caption})
         # Reply once per album rather than once per item.
-        notify = message.media_group_id is None or message.media_group_id != data.get("last_album")
-        await state.update_data(attachments=items, last_album=message.media_group_id)
+        notify = album is None or album != data.get("last_album")
+        await state.update_data(attachments=items, last_album=album)
     if notify:
         await message.answer(
             texts.ATTACHMENT_ADDED.format(count=len(items), max=config.max_attachments)
@@ -268,8 +295,11 @@ async def on_attachment(message: Message, state: FSMContext, config: Config) -> 
 @router.message(AppealForm.attachments, F.text == texts.BTN_DONE)
 async def on_attachments_done(message: Message, state: FSMContext) -> None:
     async with _locks[message.from_user.id]:
+        if await state.get_state() != AppealForm.attachments.state:
+            return
         data = await state.get_data()
-    await state.set_state(AppealForm.confirm)
+        # Switch state inside the lock so queued album items see the new state.
+        await state.set_state(AppealForm.confirm)
     anonymous = data["anonymous"]
     personal = ""
     if not anonymous:

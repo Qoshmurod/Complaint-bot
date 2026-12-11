@@ -25,6 +25,8 @@ async def on_consent(call: CallbackQuery, callback_data: ConsentCb, db: Database
         await db.set_consent(call.from_user.id)
         await call.message.answer(texts.CONSENT_ACCEPTED, reply_markup=main_menu_kb())
     else:
+        # Declining must also withdraw any consent given earlier.
+        await db.revoke_consent(call.from_user.id)
         await call.message.answer(texts.CONSENT_DECLINED)
     await call.answer()
 

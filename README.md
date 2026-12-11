@@ -45,6 +45,9 @@ Changing status edits the header and notifies the citizen.
 - Anonymous appeals: name/phone are never stored (enforced by a DB `CHECK`), and nothing
   identifying the sender is posted to the group.
 - Attachments are re-sent by `file_id`, never forwarded → no "Forwarded from" header.
+- For anonymous appeals, documents and audio are downloaded and re-uploaded as
+  `murojaat_<number>_<n>.<ext>`, so the original file name and audio title never reach
+  the group. Anonymous documents/audio over 20 MB (Bot API download limit) are refused.
 - The Telegram user id **is** stored for anonymous appeals so the bot can send status
   updates. This is disclosed in the disclaimer. Restrict access to the DB file.
 - Anonymous users are warned that files sent as *documents* keep EXIF/GPS metadata.

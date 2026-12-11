@@ -1,4 +1,5 @@
 """SQLite persistence layer (aiosqlite)."""
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -96,6 +97,10 @@ class Database:
     def __init__(self, path: str):
         self.path = path
         self._conn: aiosqlite.Connection | None = None
+        # One connection is shared by all handlers, so its transaction is shared too.
+        # Serialise writes so one coroutine's commit/rollback never lands inside
+        # another coroutine's half-done transaction.
+        self._write_lock = asyncio.Lock()
 
     @property
     def conn(self) -> aiosqlite.Connection:
@@ -120,12 +125,18 @@ class Database:
 
     # --- consent -----------------------------------------------------------
     async def set_consent(self, user_id: int) -> None:
-        await self.conn.execute(
-            "INSERT INTO users (user_id, consented_at) VALUES (?, ?) "
-            "ON CONFLICT (user_id) DO UPDATE SET consented_at = excluded.consented_at",
-            (user_id, utcnow().isoformat()),
-        )
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute(
+                "INSERT INTO users (user_id, consented_at) VALUES (?, ?) "
+                "ON CONFLICT (user_id) DO UPDATE SET consented_at = excluded.consented_at",
+                (user_id, utcnow().isoformat()),
+            )
+            await self.conn.commit()
+
+    async def revoke_consent(self, user_id: int) -> None:
+        async with self._write_lock:
+            await self.conn.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
+            await self.conn.commit()
 
     async def has_consent(self, user_id: int) -> bool:
         async with self.conn.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)) as cur:
@@ -155,21 +166,23 @@ class Database:
         if is_anonymous:
             full_name = phone = None
         now = utcnow().isoformat()
-        try:
-            cur = await self.conn.execute(
-                "INSERT INTO appeals (user_id, is_anonymous, region, district, full_name, phone, "
-                "body, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
-                (user_id, int(is_anonymous), region, district, full_name, phone, body, now, now),
-            )
-            appeal_id = cur.lastrowid
-            await self.conn.executemany(
-                "INSERT INTO attachments (appeal_id, kind, file_id, caption) VALUES (?, ?, ?, ?)",
-                [(appeal_id, a.kind, a.file_id, a.caption) for a in attachments],
-            )
-            await self.conn.commit()
-        except Exception:
-            await self.conn.rollback()
-            raise
+        async with self._write_lock:
+            try:
+                cur = await self.conn.execute(
+                    "INSERT INTO appeals (user_id, is_anonymous, region, district, full_name, "
+                    "phone, body, status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 'new', ?, ?)",
+                    (user_id, int(is_anonymous), region, district, full_name, phone, body, now, now),
+                )
+                appeal_id = cur.lastrowid
+                await self.conn.executemany(
+                    "INSERT INTO attachments (appeal_id, kind, file_id, caption) VALUES (?, ?, ?, ?)",
+                    [(appeal_id, a.kind, a.file_id, a.caption) for a in attachments],
+                )
+                await self.conn.commit()
+            except Exception:
+                await self.conn.rollback()
+                raise
         appeal = await self.get_appeal(appeal_id)
         assert appeal is not None
         return appeal
@@ -202,20 +215,22 @@ class Database:
             return [Appeal.from_row(r) for r in await cur.fetchall()]
 
     async def set_group_message(self, appeal_id: int, message_id: int) -> None:
-        await self.conn.execute(
-            "UPDATE appeals SET group_message_id = ? WHERE id = ?", (message_id, appeal_id)
-        )
-        await self.conn.commit()
+        async with self._write_lock:
+            await self.conn.execute(
+                "UPDATE appeals SET group_message_id = ? WHERE id = ?", (message_id, appeal_id)
+            )
+            await self.conn.commit()
 
     async def set_status(self, appeal_id: int, status: str) -> Appeal | None:
         """Update status. Returns the updated appeal, or None if nothing changed."""
         if status not in STATUSES:
             raise ValueError(f"Unknown status: {status}")
-        cur = await self.conn.execute(
-            "UPDATE appeals SET status = ?, updated_at = ? WHERE id = ? AND status <> ?",
-            (status, utcnow().isoformat(), appeal_id, status),
-        )
-        await self.conn.commit()
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                "UPDATE appeals SET status = ?, updated_at = ? WHERE id = ? AND status <> ?",
+                (status, utcnow().isoformat(), appeal_id, status),
+            )
+            await self.conn.commit()
         if cur.rowcount == 0:
             return None
         return await self.get_appeal(appeal_id)

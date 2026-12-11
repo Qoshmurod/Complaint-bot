@@ -13,6 +13,7 @@ from bot.handlers import admin, appeal, start, status
 from bot.services.delivery import deliver_pending
 
 RETRY_INTERVAL_SEC = 300
+log = logging.getLogger(__name__)
 
 
 def build_dispatcher(config: Config, db: Database) -> Dispatcher:
@@ -26,7 +27,11 @@ def build_dispatcher(config: Config, db: Database) -> Dispatcher:
 
 async def retry_loop(bot: Bot, config: Config, db: Database) -> None:
     while True:
-        await deliver_pending(bot, config, db)
+        try:
+            await deliver_pending(bot, config, db)
+        except Exception:
+            # Never let one failure (e.g. a DB error) stop retries for good.
+            log.exception("Retry pass failed; will try again later")
         await asyncio.sleep(RETRY_INTERVAL_SEC)
 
 
