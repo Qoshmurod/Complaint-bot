@@ -10,3 +10,9 @@ def detach_routers():
     for mod in (admin, appeal, dialog, start, status):
         mod.router._parent_router = None
     dialog.fallback_router._parent_router = None
+
+
+@pytest.fixture(autouse=True)
+def isolated_cwd(tmp_path, monkeypatch):
+    """Relative paths (data/files) land in a temp dir, never in the repository."""
+    monkeypatch.chdir(tmp_path)

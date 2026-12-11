@@ -7,7 +7,7 @@ Security notes:
 """
 import logging
 from html import escape
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
@@ -87,13 +87,17 @@ def _caption(att: Attachment, number: str) -> str:
     return escape(truncate_utf16(raw, CAPTION_LIMIT))
 
 
-async def _neutral_file(bot: Bot, file_id: str, stem: str) -> BufferedInputFile:
-    """Download a file and wrap it under a neutral name.
+async def _neutral_file(bot: Bot, a: Attachment, stem: str) -> BufferedInputFile:
+    """Wrap a file under a neutral name.
 
     Re-sending by file_id keeps the original file name (and audio title/performer),
-    which can identify an anonymous sender. Only the extension is kept.
+    which can identify an anonymous sender. Only the extension is kept. The local
+    copy is used when we have one; otherwise the file is downloaded again.
     """
-    file = await bot.get_file(file_id)
+    if a.local_path and Path(a.local_path).is_file():
+        path = Path(a.local_path)
+        return BufferedInputFile(path.read_bytes(), filename=f"{stem}{path.suffix[:10]}")
+    file = await bot.get_file(a.file_id)
     if file.file_size and file.file_size > MAX_DOWNLOAD_BYTES:
         raise ValueError("file too large to anonymise")
     data = await bot.download_file(file.file_path)
@@ -114,7 +118,7 @@ async def _send_one(
         # Sent as a plain document so Telegram shows only the neutral name.
         return await bot.send_document(
             chat_id,
-            await _neutral_file(bot, a.file_id, stem),
+            await _neutral_file(bot, a, stem),
             caption=cap,
             reply_parameters=reply,
             disable_content_type_detection=True,

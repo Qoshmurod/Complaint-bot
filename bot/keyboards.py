@@ -40,6 +40,10 @@ class DialogPickCb(CallbackData, prefix="dlg"):
     appeal_id: int  # 0 = start a new appeal
 
 
+class WriteCb(CallbackData, prefix="wr"):
+    appeal_id: int
+
+
 class StatusCb(CallbackData, prefix="st"):
     appeal_id: int
     status: str
@@ -140,3 +144,20 @@ def dialog_pick_kb(appeals: list[tuple[int, str]]) -> InlineKeyboardMarkup:
     b.button(text=texts.BTN_NEW_APPEAL, callback_data=DialogPickCb(appeal_id=0))
     b.adjust(1)
     return b.as_markup()
+
+
+def write_about_kb(numbers: list[tuple[int, str]]) -> InlineKeyboardMarkup | None:
+    """"Write about this appeal" buttons for open appeals: (appeal_id, number) pairs."""
+    if not numbers:
+        return None
+    b = InlineKeyboardBuilder()
+    for appeal_id, number in numbers:
+        b.button(text=texts.BTN_WRITE_ABOUT.format(number=number), callback_data=WriteCb(appeal_id=appeal_id))
+    b.adjust(1)
+    return b.as_markup()
+
+
+def write_kb() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=texts.BTN_WRITE_DONE)]], resize_keyboard=True
+    )

@@ -4,6 +4,7 @@ import logging
 import re
 from collections import defaultdict
 from html import escape
+from pathlib import Path
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, StateFilter
@@ -30,6 +31,8 @@ from bot.keyboards import (
 )
 from bot.regions import district_name, region_name
 from bot.services.delivery import MAX_DOWNLOAD_BYTES, RENAME_KINDS, deliver
+from bot.services.disk import DiskMonitor
+from bot.services.storage import DiskFullError, store_attachments
 from bot.states import AppealForm
 
 log = logging.getLogger(__name__)
@@ -57,18 +60,22 @@ def normalize_phone(raw: str) -> str | None:
 def extract_attachment(m: Message) -> Attachment | None:
     cap = m.caption
     if m.photo:
-        return Attachment("photo", m.photo[-1].file_id, cap)
-    if m.video:
-        return Attachment("video", m.video.file_id, cap)
-    if m.document:
-        return Attachment("document", m.document.file_id, cap)
-    if m.voice:
-        return Attachment("voice", m.voice.file_id, cap)
-    if m.audio:
-        return Attachment("audio", m.audio.file_id, cap)
-    if m.video_note:
-        return Attachment("video_note", m.video_note.file_id, None)
-    return None
+        obj, kind = m.photo[-1], "photo"
+    elif m.video:
+        obj, kind = m.video, "video"
+    elif m.document:
+        obj, kind = m.document, "document"
+    elif m.voice:
+        obj, kind = m.voice, "voice"
+    elif m.audio:
+        obj, kind = m.audio, "audio"
+    elif m.video_note:
+        obj, kind, cap = m.video_note, "video_note", None
+    else:
+        return None
+    return Attachment(
+        kind, obj.file_id, cap, file_unique_id=obj.file_unique_id, file_size=obj.file_size
+    )
 
 
 def _file_size(m: Message) -> int:
@@ -288,7 +295,15 @@ async def on_attachment(message: Message, state: FSMContext, config: Config) -> 
                 await message.answer(texts.ATTACHMENT_LIMIT.format(max=config.max_attachments))
             await state.update_data(limit_album=album, last_album=album)
             return
-        items.append({"kind": att.kind, "file_id": att.file_id, "caption": att.caption})
+        items.append(
+            {
+                "kind": att.kind,
+                "file_id": att.file_id,
+                "caption": att.caption,
+                "file_unique_id": att.file_unique_id,
+                "file_size": att.file_size,
+            }
+        )
         # Reply once per album rather than once per item.
         notify = album is None or album != data.get("last_album")
         await state.update_data(attachments=items, last_album=album)
@@ -344,7 +359,12 @@ async def on_abort(call: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(AppealForm.confirm, ConfirmCb.filter(F.action == "send"))
 async def on_send(
-    call: CallbackQuery, state: FSMContext, db: Database, config: Config, bot: Bot
+    call: CallbackQuery,
+    state: FSMContext,
+    db: Database,
+    config: Config,
+    bot: Bot,
+    disk: DiskMonitor,
 ) -> None:
     uid = call.from_user.id
     async with _locks[uid]:
@@ -355,13 +375,28 @@ async def on_send(
         data = await state.get_data()
         await state.clear()
 
+    # Answer now: downloading files below can take a few seconds.
+    await call.answer("⏳")
     await call.message.edit_reply_markup(reply_markup=None)
     if await db.count_recent(uid) >= config.daily_limit:
         await call.message.answer(
             texts.DAILY_LIMIT.format(limit=config.daily_limit), reply_markup=main_menu_kb()
         )
-        await call.answer()
         return
+
+    # Files up to 20 MB are saved to our server and hashed before the appeal is saved.
+    attachments = [Attachment(**a) for a in data.get("attachments", [])]
+    try:
+        attachments = await store_attachments(bot, config, attachments)
+    except DiskFullError:
+        log.error("Disk full: attachments of a new appeal were not saved")
+        # Nothing is lost: the form comes back so the citizen can press Yuborish later.
+        await state.set_state(AppealForm.confirm)
+        await state.set_data(data)
+        await call.message.answer(texts.DISK_FULL_USER, reply_markup=confirm_kb())
+        await disk.alert_full(bot)
+        return
+
     try:
         appeal = await db.create_appeal(
             user_id=uid,
@@ -371,12 +406,14 @@ async def on_send(
             body=data["body"],
             full_name=data.get("full_name"),
             phone=data.get("phone"),
-            attachments=[Attachment(**a) for a in data.get("attachments", [])],
+            attachments=attachments,
         )
     except Exception:
         log.exception("Failed to save appeal for user")
+        for a in attachments:  # no row points to these copies
+            if a.local_path:
+                Path(a.local_path).unlink(missing_ok=True)
         await call.message.answer(texts.SUBMIT_FAILED, reply_markup=main_menu_kb())
-        await call.answer()
         return
 
     try:
@@ -389,4 +426,3 @@ async def on_send(
         texts.SUBMITTED.format(number=appeal.number, status=texts.STATUSES[appeal.status]),
         reply_markup=main_menu_kb(),
     )
-    await call.answer("✅")

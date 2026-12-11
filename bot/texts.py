@@ -168,6 +168,35 @@ DIALOG_OP_UNSUPPORTED = (
 INTERNAL_NOTE_PREFIX = "#note"
 STATUS_BY_CITIZEN = "fuqaro javob berdi"
 
+# --- "write about this appeal" from My appeals ---------------------------------
+BTN_WRITE_ABOUT = "✍️ №{number} haqida yozish"
+BTN_WRITE_DONE = "✅ Tugatish"
+MY_WRITE_HINT = "\n<i>Ochiq murojaatingiz haqida qo'shimcha yozish uchun quyidagi tugmani bosing.</i>"
+WRITE_PROMPT = (
+    "✍️ <b>№{number}</b> murojaat bo'yicha xabaringizni yuboring: matn, rasm, video, "
+    "hujjat yoki ovozli xabar. Xabarlar nazorat guruhiga shaxsingiz ko'rsatilmasdan yetkaziladi.\n"
+    "Tugatgach «✅ Tugatish» ni bosing."
+)
+WRITE_MORE = "Yana yozishingiz yoki «✅ Tugatish» ni bosishingiz mumkin."
+WRITE_DONE = "Yozish yakunlandi."
+WRITE_BUSY = "Avval boshlangan murojaatni yakunlang yoki bekor qiling."
+
+# --- storage / disk ---------------------------------------------------------
+# Sent to the citizen when the server disk is full and their files were not saved.
+DISK_FULL_USER = (
+    "⚠️ Serverda vaqtincha joy yetishmayapti, fayllaringiz saqlanmadi. "
+    "Murojaatingiz yo'qolmadi: birozdan so'ng «✅ Yuborish» tugmasini qayta bosing."
+)
+# Posted in the control group.
+DISK_ALERT = (
+    "⚠️ <b>Server diski {percent}% to'ldi</b> (chegara: {threshold}%).\n"
+    "Bo'sh joy: {free} GB / {total} GB. Diskni kengaytirish kerak."
+)
+DISK_FULL_ADMIN = (
+    "❗ <b>Disk to'lgan:</b> fuqaroning fayli saqlanmadi, unga keyinroq qayta yuborish "
+    "aytildi. Bo'sh joy: {free} MB. Diskni tezda kengaytiring."
+)
+
 KIND_ANON = "🕶 Anonim"
 KIND_OPEN = "👤 Ochiq"
 

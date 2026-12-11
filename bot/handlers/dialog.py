@@ -8,6 +8,8 @@
   question: which open appeal is it about (or start a new appeal).
 - An operator reply starting with #note is stored as an internal note, never sent.
 - A citizen reply moves an appeal from "info_needed" back to "in_progress".
+- "Write about this appeal" (My appeals) opens a write mode: every message goes to
+  that appeal, with the same limits, until the citizen presses "Tugatish".
 
 Anonymity rules match delivery.py: everything is re-sent by file_id (never forwarded),
 and documents/audio of anonymous appeals are re-uploaded under a neutral name.
@@ -25,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
-from aiogram.filters import StateFilter
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message, ReactionTypeEmoji, ReplyParameters
 
@@ -33,7 +35,15 @@ from bot import texts
 from bot.config import Config
 from bot.db import Appeal, Attachment, Database
 from bot.handlers.appeal import begin_appeal, extract_attachment
-from bot.keyboards import DialogPickCb, dialog_pick_kb, status_kb
+from bot.states import AppealForm, DialogWrite
+from bot.keyboards import (
+    DialogPickCb,
+    WriteCb,
+    dialog_pick_kb,
+    main_menu_kb,
+    status_kb,
+    write_kb,
+)
 from bot.services.delivery import (
     CAPTION_LIMIT,
     MAX_DOWNLOAD_BYTES,
@@ -482,3 +492,86 @@ async def on_pick(
         lines.append(texts.DIALOG_PICKED.format(number=appeal.number, count=sent))
     lines += list(dict.fromkeys(notices))
     await call.message.answer("\n\n".join(lines))
+
+
+# --- "write about this appeal" from My appeals --------------------------------
+# Texts that leave write mode to other handlers (menu buttons, commands).
+_MENU_TEXTS = {texts.BTN_NEW, texts.BTN_MY, texts.BTN_HELP}
+
+
+def _write_content(message: Message) -> bool:
+    text = message.text or ""
+    return not text.startswith("/") and text not in _MENU_TEXTS
+
+
+@router.callback_query(WriteCb.filter())
+async def on_write_start(
+    call: CallbackQuery, callback_data: WriteCb, state: FSMContext, db: Database
+) -> None:
+    uid = call.from_user.id
+    appeal = await db.get_appeal(callback_data.appeal_id)
+    if appeal is None or appeal.user_id != uid:
+        await call.answer("Ruxsat yo'q", show_alert=True)
+        return
+    if appeal.is_closed:
+        await call.answer(
+            texts.DIALOG_CLOSED.format(number=appeal.number, status=texts.STATUSES[appeal.status]),
+            show_alert=True,
+        )
+        return
+    current = await state.get_state()
+    if current is not None and current.startswith(AppealForm.__full_group_name__):
+        # Do not wipe a half-filled appeal form.
+        await call.answer(texts.WRITE_BUSY, show_alert=True)
+        return
+    await state.set_state(DialogWrite.message)
+    await state.update_data(write_appeal_id=appeal.id)
+    await call.answer()
+    if call.message is not None:
+        await call.message.answer(
+            texts.WRITE_PROMPT.format(number=appeal.number), reply_markup=write_kb()
+        )
+
+
+@router.message(F.chat.type == "private", DialogWrite.message, F.text == texts.BTN_WRITE_DONE)
+@router.message(F.chat.type == "private", DialogWrite.message, F.text == texts.BTN_CANCEL)
+@router.message(F.chat.type == "private", DialogWrite.message, Command("cancel"))
+async def on_write_done(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(texts.WRITE_DONE, reply_markup=main_menu_kb())
+
+
+@router.message(F.chat.type == "private", DialogWrite.message, _write_content)
+async def on_write_message(
+    message: Message, state: FSMContext, db: Database, config: Config, bot: Bot
+) -> None:
+    uid = message.from_user.id
+    appeal_id = (await state.get_data()).get("write_appeal_id")
+    appeal = await db.get_appeal(appeal_id) if appeal_id else None
+    if appeal is None or appeal.user_id != uid:
+        await state.clear()
+        await message.answer(texts.DIALOG_PICK_EXPIRED, reply_markup=main_menu_kb())
+        return
+    item = Outgoing.from_message(message)
+    if item is None:
+        await message.answer(texts.DIALOG_UNSUPPORTED)
+        return
+    too_long = _too_long_text(item, appeal.number)
+    if too_long:
+        await message.answer(too_long)
+        return
+
+    outcome, appeal_now, detail = await _post_to_group(bot, db, config, uid, appeal.id, item)
+    album = message.media_group_id
+    first_of_album = album is None or album != _last_album.get(uid)
+    _last_album[uid] = album
+    if outcome == "closed":
+        await state.clear()
+    if not first_of_album:
+        return
+    answer = _outcome_text(outcome, appeal_now, detail, config)
+    if outcome == "sent":
+        answer += "\n" + texts.WRITE_MORE
+    await message.answer(
+        answer, reply_markup=main_menu_kb() if outcome == "closed" else None
+    )

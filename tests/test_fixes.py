@@ -86,11 +86,15 @@ def test_retry_loop_survives_errors(monkeypatch):
         if calls == 1:
             raise RuntimeError("database is locked")
 
+    async def noop(*_):
+        return 0
+
     monkeypatch.setattr(bot_main, "deliver_pending", flaky)
+    monkeypatch.setattr(bot_main, "store_pending", noop)
     monkeypatch.setattr(bot_main, "RETRY_INTERVAL_SEC", 0)
 
     async def scenario():
-        task = asyncio.create_task(bot_main.retry_loop(None, None, None))
+        task = asyncio.create_task(bot_main.retry_loop(None, None, None, None))
         while calls < 3 and not task.done():
             await asyncio.sleep(0)
         assert not task.done()

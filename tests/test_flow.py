@@ -65,10 +65,11 @@ class Harness:
         self.config = Config(bot_token="x", admin_group_id=GROUP)
         self.db = Database(":memory:")
         self.ids = count(1)
+        self.storage = None  # FSM storage; None = the default (MemoryStorage)
 
     async def __aenter__(self):
         await self.db.connect()
-        self.dp = build_dispatcher(self.config, self.db)
+        self.dp = build_dispatcher(self.config, self.db, self.storage)
         return self
 
     async def __aexit__(self, *exc):

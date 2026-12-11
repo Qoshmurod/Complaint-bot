@@ -1,7 +1,7 @@
 # Murojaat Bot
 
 Telegram bot for submitting appeals (anonymous or open) to a control group.
-Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite).
+Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite), optional Redis for FSM state.
 
 ## Features
 
@@ -14,6 +14,10 @@ Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite).
 | 5 | Real-time delivery to the control group, formatted, with status buttons | `services/delivery.py`, `handlers/admin.py` |
 | 6 | Confirmation with appeal number; status change notifications; `/status` list | `handlers/appeal.py`, `handlers/status.py` |
 | 7 | Two-way messages between operators and the citizen, through the bot | `handlers/dialog.py` |
+| 8 | "Write about this appeal" buttons in *Mening murojaatlarim* | `handlers/status.py`, `handlers/dialog.py` |
+| 9 | Local copies of files up to 20 MB with SHA-256, recorded on receipt | `services/storage.py` |
+| 10 | Disk usage alerts to the control group (80% / 90%), disk-full protection | `services/disk.py` |
+| 11 | FSM state in Redis when `REDIS_URL` is set (forms survive restarts) | `main.py` |
 
 ## Setup
 
@@ -27,12 +31,37 @@ python -m bot.main
 Getting `ADMIN_GROUP_ID`: add the bot to the control group (as admin), run the bot,
 send `/id` in the group, put the number into `.env`, restart.
 
+### Redis (recommended for production)
+
+Without Redis the bot keeps FSM state (half-filled appeal forms, the "write about this
+appeal" mode, messages waiting for the citizen to pick an appeal) in memory, and a
+restart loses it. With `REDIS_URL` set, that state lives in Redis and survives restarts.
+
+```bash
+sudo apt install redis-server            # Ubuntu/Debian; Redis listens on 127.0.0.1:6379
+sudo systemctl enable --now redis-server
+redis-cli ping                           # -> PONG
+echo 'REDIS_URL=redis://localhost:6379/0' >> .env
+```
+
+The bot pings Redis on start and stops with an error if it cannot reach it. Keep Redis
+bound to localhost (the default): the state holds appeal drafts. Leave `REDIS_URL` empty
+to use memory storage (fine for local testing).
+
 ## User flow
 
 `/start` → consent → **📝 Murojaat yuborish** → region → district → anonymous/open →
 (name → phone) → text (20–3500 chars) → attachments (≤10) → preview → **Yuborish** → number `№000123`.
 
 Commands: `/start`, `/new`, `/status`, `/cancel`, `/help`; in group: `/id`.
+
+**Write about this appeal.** `/status` (*📋 Mening murojaatlarim*) lists the citizen's
+last 10 appeals. Each open appeal gets a button *✍️ №000123 haqida yozish*. Pressing it
+opens a write mode: every text, photo, video, document or voice message the citizen sends
+goes to that appeal, the same way as a Reply would (see *Two-way messages*: same daily
+limit, same length rules, no identity in the group). *✅ Tugatish* or `/cancel` ends it.
+Closed appeals get no button; a button pressed after the appeal was closed is refused.
+The button is refused mid-form, so a half-filled appeal is never wiped.
 
 ## Control group
 
@@ -78,6 +107,41 @@ so a reply to any of them finds the appeal. Tables are created on start. An exis
 database is upgraded automatically on start: `appeals` is rebuilt once to allow the new
 `info_needed` status, keeping all rows and ids. Back up `data/appeals.db` first.
 
+## Files: local copies and SHA-256
+
+Pilot mode uses the standard cloud Bot API, which lets a bot download files only up to
+20 MB. When the citizen presses *Yuborish*:
+
+- every attachment up to 20 MB (photos, documents, voice, videos up to about 2 minutes)
+  is downloaded to `FILES_DIR/<YYYY-MM>/<random>.<ext>`, and its **SHA-256 is computed
+  while it downloads**, before anything else touches it. `attachments` stores
+  `local_path`, `sha256`, `file_size`, `file_unique_id` and `store_status = 'stored'`;
+- larger files are not downloaded: they keep their `file_id` only, with
+  `store_status = 'remote'` (no local copy, no hash). They still reach the group by
+  `file_id`, so operators can watch them in Telegram. **Do not change the bot token
+  during the pilot**: these files only work through this bot;
+- if a download fails (network, Telegram), the appeal is saved and delivered anyway,
+  the file stays `pending` and the background job retries it every 5 minutes, up to 5
+  times (then `failed`, `file_id` only).
+
+The group always gets files by `file_id`; anonymous documents and audio are renamed from
+the local copy when there is one.
+
+An existing database is upgraded on start: the new columns are added to `attachments`,
+and old rows get `pending`, so the background job downloads and hashes old files too.
+
+## Disk alerts and disk-full protection
+
+- Every `DISK_CHECK_INTERVAL_SEC` (default 300) the bot checks the disk that holds
+  `FILES_DIR`. When usage crosses a threshold in `DISK_ALERT_THRESHOLDS` (default
+  `80,90`), it posts one alert to the control group. It alerts again only after usage
+  drops about 2 points below that threshold and crosses it again. After a restart, a
+  disk that is still above a threshold is reported once more.
+- A download that would leave less than `DISK_MIN_FREE_MB` (default 500) free, or that
+  fails with "no space left on device", counts as **disk full**. Nothing is lost: no
+  appeal is saved, the citizen is told to press *Yuborish* again later (the form is kept),
+  and the group gets an alert (at most one every 10 minutes).
+
 **Note:** the bot must be an **admin** of the control group. With privacy mode on, a
 non-admin bot only sees replies to its own messages, so replies to an operator's earlier
 message would be missed.
@@ -105,14 +169,15 @@ message would be missed.
 
 ## Production notes
 
-- `MemoryStorage` loses half-filled forms on restart; switch to `RedisStorage` for prod.
+- Set `REDIS_URL` in production (see *Redis*); without it half-filled forms are lost on restart.
+- Back up `FILES_DIR` (default `data/files`) together with the database.
 - Have the legal text in `bot/texts.py` reviewed by a lawyer.
 - Back up `data/appeals.db`.
 
 ## Tests
 
 ```bash
-pip install pytest
+pip install pytest fakeredis   # fakeredis is optional: one Redis test is skipped without it
 python -m pytest -q
 ```
 
@@ -121,3 +186,5 @@ and check that no sender identity leaks into the control group, and (`tests/test
 that two-way messages route correctly both ways, internal notes stay internal, closed
 appeals and the daily limit are enforced, messages without Reply ask which appeal,
 old databases migrate, and no operator name or citizen identity crosses sides.
+`tests/test_features.py` covers disk alerts and disk-full handling, local copies with
+SHA-256, the "write about this appeal" button, and FSM state stored as JSON (Redis).

@@ -10,3 +10,9 @@ class AppealForm(StatesGroup):
     body = State()
     attachments = State()
     confirm = State()
+
+
+class DialogWrite(StatesGroup):
+    # Citizen pressed "write about this appeal" in My appeals: every message goes to
+    # that appeal until they press "Tugatish".
+    message = State()

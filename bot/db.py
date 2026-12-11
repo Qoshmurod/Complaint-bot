@@ -40,11 +40,11 @@ CREATE INDEX IF NOT EXISTS idx_appeals_user_created ON appeals (user_id, created
 CREATE INDEX IF NOT EXISTS idx_appeals_undelivered ON appeals (id) WHERE group_message_id IS NULL;
 
 CREATE TABLE IF NOT EXISTS attachments (
-    id        INTEGER PRIMARY KEY AUTOINCREMENT,
-    appeal_id INTEGER NOT NULL REFERENCES appeals (id) ON DELETE CASCADE,
-    kind      TEXT    NOT NULL CHECK (kind IN ('photo','video','document','voice','audio','video_note')),
-    file_id   TEXT    NOT NULL,
-    caption   TEXT
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    appeal_id      INTEGER NOT NULL REFERENCES appeals (id) ON DELETE CASCADE,
+    kind           TEXT    NOT NULL CHECK (kind IN ('photo','video','document','voice','audio','video_note')),
+    file_id        TEXT    NOT NULL,
+    caption        TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_appeal ON attachments (appeal_id);
 
@@ -85,6 +85,24 @@ CREATE TABLE IF NOT EXISTS message_refs (
 
 CLOSED_STATUSES = frozenset({"resolved", "rejected"})
 
+# Storage columns of `attachments`, added to existing databases on start.
+# store_status: 'stored'  - downloaded to FILES_DIR, local_path and sha256 set;
+#               'remote'  - over the 20 MB Bot API limit, kept as file_id only;
+#               'pending' - not downloaded yet (or a download failed), retried later;
+#               'failed'  - gave up after STORE_MAX_ATTEMPTS tries, file_id only.
+ATTACHMENT_STORAGE_COLUMNS = {
+    "file_unique_id": "TEXT",
+    "file_size": "INTEGER",
+    "local_path": "TEXT",
+    "sha256": "TEXT",
+    "store_status": (
+        "TEXT NOT NULL DEFAULT 'pending' "
+        "CHECK (store_status IN ('stored','remote','pending','failed'))"
+    ),
+    "store_attempts": "INTEGER NOT NULL DEFAULT 0",
+}
+STORE_MAX_ATTEMPTS = 5
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(microsecond=0)
@@ -95,6 +113,26 @@ class Attachment:
     kind: str
     file_id: str
     caption: str | None = None
+    file_unique_id: str | None = None
+    file_size: int | None = None
+    # Set once the file is downloaded to our server (files up to 20 MB).
+    local_path: str | None = None
+    sha256: str | None = None
+    store_status: str = "pending"
+
+    @property
+    def stored_locally(self) -> bool:
+        return self.store_status == "stored" and self.local_path is not None
+
+
+@dataclass(frozen=True)
+class StoredAttachment:
+    """An attachment row, with its id, for the background download job."""
+
+    id: int
+    appeal_id: int
+    attachment: Attachment
+    attempts: int
 
 
 @dataclass(frozen=True)
@@ -153,6 +191,19 @@ class Appeal:
         )
 
 
+def _attachment(r: aiosqlite.Row) -> Attachment:
+    return Attachment(
+        kind=r["kind"],
+        file_id=r["file_id"],
+        caption=r["caption"],
+        file_unique_id=r["file_unique_id"],
+        file_size=r["file_size"],
+        local_path=r["local_path"],
+        sha256=r["sha256"],
+        store_status=r["store_status"],
+    )
+
+
 class Database:
     def __init__(self, path: str):
         self.path = path
@@ -185,6 +236,7 @@ class Database:
         SQLite cannot change a CHECK constraint in place, so `appeals` is rebuilt when
         its status list lacks 'info_needed'. Data and ids are kept.
         """
+        await self._migrate_attachments()
         async with self.conn.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'appeals'"
         ) as cur:
@@ -216,6 +268,29 @@ class Database:
             raise
         finally:
             await self.conn.execute("PRAGMA foreign_keys = ON")
+
+    async def _migrate_attachments(self) -> None:
+        """Add the local storage / SHA-256 columns to `attachments` if missing.
+
+        Rows that existed before get store_status 'pending', so the background job
+        downloads and hashes them too (files up to 20 MB).
+        """
+        async with self.conn.execute("PRAGMA table_info(attachments)") as cur:
+            have = {r["name"] for r in await cur.fetchall()}
+        missing = [(n, t) for n, t in ATTACHMENT_STORAGE_COLUMNS.items() if n not in have]
+        if not missing:
+            return
+        try:
+            for name, decl in missing:
+                await self.conn.execute(f"ALTER TABLE attachments ADD COLUMN {name} {decl}")
+            await self.conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_attachments_pending "
+                "ON attachments (id) WHERE store_status = 'pending'"
+            )
+            await self.conn.commit()
+        except Exception:
+            await self.conn.rollback()
+            raise
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -275,8 +350,16 @@ class Database:
                 )
                 appeal_id = cur.lastrowid
                 await self.conn.executemany(
-                    "INSERT INTO attachments (appeal_id, kind, file_id, caption) VALUES (?, ?, ?, ?)",
-                    [(appeal_id, a.kind, a.file_id, a.caption) for a in attachments],
+                    "INSERT INTO attachments (appeal_id, kind, file_id, caption, file_unique_id, "
+                    "file_size, local_path, sha256, store_status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        (
+                            appeal_id, a.kind, a.file_id, a.caption, a.file_unique_id,
+                            a.file_size, a.local_path, a.sha256, a.store_status,
+                        )
+                        for a in attachments
+                    ],
                 )
                 await self.conn.commit()
             except Exception:
@@ -293,10 +376,38 @@ class Database:
 
     async def get_attachments(self, appeal_id: int) -> list[Attachment]:
         async with self.conn.execute(
-            "SELECT kind, file_id, caption FROM attachments WHERE appeal_id = ? ORDER BY id",
-            (appeal_id,),
+            "SELECT * FROM attachments WHERE appeal_id = ? ORDER BY id", (appeal_id,)
         ) as cur:
-            return [Attachment(r["kind"], r["file_id"], r["caption"]) for r in await cur.fetchall()]
+            return [_attachment(r) for r in await cur.fetchall()]
+
+    async def list_pending_attachments(self, limit: int = 20) -> list[StoredAttachment]:
+        async with self.conn.execute(
+            "SELECT * FROM attachments WHERE store_status = 'pending' ORDER BY id LIMIT ?",
+            (limit,),
+        ) as cur:
+            return [
+                StoredAttachment(r["id"], r["appeal_id"], _attachment(r), r["store_attempts"])
+                for r in await cur.fetchall()
+            ]
+
+    async def update_attachment_storage(
+        self,
+        attachment_id: int,
+        *,
+        store_status: str,
+        local_path: str | None = None,
+        sha256: str | None = None,
+        file_size: int | None = None,
+        failed_attempt: bool = False,
+    ) -> None:
+        async with self._write_lock:
+            await self.conn.execute(
+                "UPDATE attachments SET store_status = ?, local_path = COALESCE(?, local_path), "
+                "sha256 = COALESCE(?, sha256), file_size = COALESCE(?, file_size), "
+                "store_attempts = store_attempts + ? WHERE id = ?",
+                (store_status, local_path, sha256, file_size, int(failed_attempt), attachment_id),
+            )
+            await self.conn.commit()
 
     async def list_user_appeals(self, user_id: int, limit: int = 10) -> list[Appeal]:
         async with self.conn.execute(
