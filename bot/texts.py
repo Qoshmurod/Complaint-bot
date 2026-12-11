@@ -125,6 +125,49 @@ MY_ROW = "\n<b>№{number}</b> · {date}\n📍 {region}, {district}\n📌 {statu
 
 STATUS_CHANGED = "🔔 Murojaatingiz <b>№{number}</b> holati o'zgardi: {status}"
 
+# --- two-way messages (operator <-> citizen) ----------------------------------
+# Sent to the citizen. Never contains the operator's name.
+DIALOG_TO_USER = "💬 <b>№{number} bo'yicha javob</b>"
+DIALOG_REPLY_HINT = "<i>Javob yozish uchun shu xabarga «Javob berish» (Reply) qiling.</i>"
+DIALOG_SENT = "✅ Xabaringiz №{number} murojaat bo'yicha yuborildi."
+DIALOG_CLOSED = (
+    "Murojaat №{number} yopilgan ({status}), unga xabar yozib bo'lmaydi.\n"
+    "Yangi holat bo'lsa, yangi murojaat yuborishingiz mumkin."
+)
+DIALOG_LIMIT = (
+    "Bu murojaat bo'yicha bir kunda {limit} tadan ortiq xabar yuborib bo'lmaydi. "
+    "{time} dan keyin yana yozishingiz mumkin."
+)
+DIALOG_PICK = "Bu xabar qaysi murojaatingiz haqida?"
+DIALOG_PICK_ROW = "№{number} · {status}"
+DIALOG_NO_OPEN = (
+    "Sizda ochiq murojaat yo'q. Yangi murojaat yuborishni xohlaysizmi?"
+)
+DIALOG_PICK_EXPIRED = "Xabar topilmadi. Iltimos, uni qaytadan yuboring."
+DIALOG_PICKED = "✅ №{number} murojaat bo'yicha yuborildi: {count} ta xabar."
+BTN_NEW_APPEAL = "📝 Yangi murojaat"
+DIALOG_TOO_LONG = "Xabar juda uzun ({len}/{max}). Iltimos, qisqartiring."
+DIALOG_UNSUPPORTED = (
+    "Bu turdagi xabar qabul qilinmaydi. Matn, rasm, video, hujjat yoki ovozli xabar yuboring."
+)
+
+# Posted in the control group. Never contains the citizen's identity.
+DIALOG_FROM_USER = "📩 <b>№{number} — fuqarodan xabar</b>"
+DIALOG_USER_UNREACHABLE = (
+    "⚠️ №{number}: javobni fuqaroga yetkazib bo'lmadi (botni bloklagan bo'lishi mumkin)."
+)
+DIALOG_OP_TOO_LONG = "⚠️ Javob juda uzun ({len}/{max}), fuqaroga yuborilmadi. Qisqartirib qayta yuboring."
+DIALOG_OP_FILE_TOO_BIG = (
+    "⚠️ 20 MB dan katta hujjat yoki audio fuqaroga yuborilmaydi: fayl nomini yashirib bo'lmaydi."
+)
+DIALOG_OP_UNSUPPORTED = (
+    "⚠️ Bu turdagi xabar fuqaroga yuborilmaydi. Matn, rasm, video, hujjat yoki ovozli xabar yuboring."
+)
+# Operator replies starting with this tag are saved as internal notes and never sent
+# to the citizen.
+INTERNAL_NOTE_PREFIX = "#note"
+STATUS_BY_CITIZEN = "fuqaro javob berdi"
+
 KIND_ANON = "🕶 Anonim"
 KIND_OPEN = "👤 Ochiq"
 
@@ -132,6 +175,7 @@ STATUSES: dict[str, str] = {
     "new": "🆕 Yangi",
     "accepted": "📥 Qabul qilindi",
     "in_progress": "🔎 Ko'rib chiqilmoqda",
+    "info_needed": "❓ Ma'lumot kerak",
     "resolved": "✅ Hal qilindi",
     "rejected": "❌ Rad etildi",
 }

@@ -88,17 +88,23 @@ async def cancel(message: Message, state: FSMContext) -> None:
 @router.message(F.text == texts.BTN_NEW)
 @router.message(Command("new"))
 async def start_appeal(message: Message, state: FSMContext, db: Database, config: Config) -> None:
-    uid = message.from_user.id
+    await begin_appeal(message, message.from_user.id, state, db, config)
+
+
+async def begin_appeal(
+    chat: Message, uid: int, state: FSMContext, db: Database, config: Config
+) -> None:
+    """Start the appeal form for `uid`, answering in `chat`'s private chat."""
     if not await db.has_consent(uid):
-        await message.answer(texts.CONSENT_REQUIRED)
+        await chat.answer(texts.CONSENT_REQUIRED)
         return
     if await db.count_recent(uid) >= config.daily_limit:
-        await message.answer(texts.DAILY_LIMIT.format(limit=config.daily_limit))
+        await chat.answer(texts.DAILY_LIMIT.format(limit=config.daily_limit))
         return
     await state.clear()
     await state.set_state(AppealForm.region)
-    await message.answer(texts.FLOW_STARTED, reply_markup=cancel_kb())
-    await message.answer(texts.ASK_REGION, reply_markup=regions_kb())
+    await chat.answer(texts.FLOW_STARTED, reply_markup=cancel_kb())
+    await chat.answer(texts.ASK_REGION, reply_markup=regions_kb())
 
 
 # --- region / district / type (inline) --------------------------------------

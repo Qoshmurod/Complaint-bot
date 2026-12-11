@@ -8,13 +8,9 @@ import aiosqlite
 
 from bot.texts import STATUSES
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    user_id      INTEGER PRIMARY KEY,
-    consented_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS appeals (
+# Kept separate so the table can be rebuilt when its CHECK constraint changes.
+APPEALS_TABLE = """
+CREATE TABLE IF NOT EXISTS {name} (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id          INTEGER NOT NULL,
     is_anonymous     INTEGER NOT NULL CHECK (is_anonymous IN (0, 1)),
@@ -24,13 +20,22 @@ CREATE TABLE IF NOT EXISTS appeals (
     phone            TEXT,
     body             TEXT    NOT NULL,
     status           TEXT    NOT NULL DEFAULT 'new'
-                     CHECK (status IN ('new','accepted','in_progress','resolved','rejected')),
+                     CHECK (status IN ('new','accepted','in_progress','info_needed','resolved','rejected')),
     created_at       TEXT    NOT NULL,
     updated_at       TEXT    NOT NULL,
     group_message_id INTEGER,
     -- Anonymous appeals must never carry personal data.
     CHECK (is_anonymous = 0 OR (full_name IS NULL AND phone IS NULL))
 );
+"""
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    user_id      INTEGER PRIMARY KEY,
+    consented_at TEXT NOT NULL
+);
+
+""" + APPEALS_TABLE.format(name="appeals") + """
 CREATE INDEX IF NOT EXISTS idx_appeals_user_created ON appeals (user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_appeals_undelivered ON appeals (id) WHERE group_message_id IS NULL;
 
@@ -42,7 +47,43 @@ CREATE TABLE IF NOT EXISTS attachments (
     caption   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_attachments_appeal ON attachments (appeal_id);
+
+-- Two-way conversation between the control group and the citizen, per appeal.
+CREATE TABLE IF NOT EXISTS messages (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    appeal_id        INTEGER NOT NULL REFERENCES appeals (id) ON DELETE CASCADE,
+    -- to_user: operator -> citizen; from_user: citizen -> operators;
+    -- note: operator's internal note (#note), never sent to the citizen.
+    direction        TEXT    NOT NULL CHECK (direction IN ('to_user','from_user','note')),
+    kind             TEXT    NOT NULL
+                     CHECK (kind IN ('text','photo','video','document','voice','audio','video_note')),
+    text             TEXT,
+    file_id          TEXT,
+    -- Message id in the control group (operator's message, or the bot's copy of the citizen's).
+    group_message_id INTEGER NOT NULL,
+    -- Message id in the citizen's private chat (bot's copy, or the citizen's own message).
+    -- NULL for internal notes.
+    user_message_id  INTEGER,
+    -- Telegram id of the operator (to_user / note), for internal audit only. Never shown
+    -- to the citizen.
+    staff_id         INTEGER,
+    created_at       TEXT    NOT NULL,
+    CHECK ((direction = 'note') = (user_message_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_messages_appeal ON messages (appeal_id, direction, created_at);
+
+-- Every Telegram message (in either chat) that belongs to a conversation, so a reply
+-- to any of them can be routed back to its appeal.
+CREATE TABLE IF NOT EXISTS message_refs (
+    chat_id    INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    dialog_id  INTEGER NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
+    PRIMARY KEY (chat_id, message_id)
+);
 """
+
+
+CLOSED_STATUSES = frozenset({"resolved", "rejected"})
 
 
 def utcnow() -> datetime:
@@ -54,6 +95,20 @@ class Attachment:
     kind: str
     file_id: str
     caption: str | None = None
+
+
+@dataclass(frozen=True)
+class DialogMessage:
+    id: int
+    appeal_id: int
+    direction: str  # 'to_user' (operator -> citizen) or 'from_user' (citizen -> operator)
+    kind: str
+    text: str | None
+    file_id: str | None
+    group_message_id: int
+    user_message_id: int | None
+    staff_id: int | None
+    created_at: datetime
 
 
 @dataclass(frozen=True)
@@ -74,6 +129,11 @@ class Appeal:
     @property
     def number(self) -> str:
         return f"{self.id:06d}"
+
+    @property
+    def is_closed(self) -> bool:
+        """Closed appeals no longer accept messages from the citizen."""
+        return self.status in CLOSED_STATUSES
 
     @classmethod
     def from_row(cls, row: aiosqlite.Row) -> "Appeal":
@@ -117,6 +177,45 @@ class Database:
         await self._conn.execute("PRAGMA journal_mode = WAL")
         await self._conn.executescript(SCHEMA)
         await self._conn.commit()
+        await self._migrate()
+
+    async def _migrate(self) -> None:
+        """Upgrade databases created by older versions.
+
+        SQLite cannot change a CHECK constraint in place, so `appeals` is rebuilt when
+        its status list lacks 'info_needed'. Data and ids are kept.
+        """
+        async with self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'appeals'"
+        ) as cur:
+            (sql,) = await cur.fetchone()
+        if "'info_needed'" in sql:
+            return
+        cols = (
+            "id, user_id, is_anonymous, region, district, full_name, phone, body, status, "
+            "created_at, updated_at, group_message_id"
+        )
+        await self.conn.execute("PRAGMA foreign_keys = OFF")
+        try:
+            await self.conn.execute("BEGIN")
+            await self.conn.execute(APPEALS_TABLE.format(name="appeals_new"))
+            await self.conn.execute(
+                f"INSERT INTO appeals_new ({cols}) SELECT {cols} FROM appeals"
+            )
+            await self.conn.execute("DROP TABLE appeals")
+            await self.conn.execute("ALTER TABLE appeals_new RENAME TO appeals")
+            for stmt in SCHEMA.split(";"):
+                if "INDEX" in stmt and "ON appeals" in stmt:
+                    await self.conn.execute(stmt)
+            async with self.conn.execute("PRAGMA foreign_key_check") as cur:
+                if await cur.fetchone() is not None:
+                    raise RuntimeError("foreign key check failed after migrating appeals")
+            await self.conn.commit()
+        except Exception:
+            await self.conn.rollback()
+            raise
+        finally:
+            await self.conn.execute("PRAGMA foreign_keys = ON")
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -234,3 +333,105 @@ class Database:
         if cur.rowcount == 0:
             return None
         return await self.get_appeal(appeal_id)
+
+    # --- two-way messages --------------------------------------------------
+    async def add_dialog_message(
+        self,
+        *,
+        appeal_id: int,
+        direction: str,
+        kind: str,
+        text: str | None,
+        file_id: str | None,
+        group_message_id: int,
+        user_message_id: int | None,
+        refs: list[tuple[int, int]],
+        staff_id: int | None = None,
+    ) -> int:
+        """Store one conversation message and the (chat_id, message_id) pairs that map to it."""
+        async with self._write_lock:
+            try:
+                cur = await self.conn.execute(
+                    "INSERT INTO messages (appeal_id, direction, kind, text, file_id, "
+                    "group_message_id, user_message_id, staff_id, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        appeal_id, direction, kind, text, file_id,
+                        group_message_id, user_message_id, staff_id, utcnow().isoformat(),
+                    ),
+                )
+                dialog_id = cur.lastrowid
+                await self.conn.executemany(
+                    "INSERT OR IGNORE INTO message_refs (chat_id, message_id, dialog_id) "
+                    "VALUES (?, ?, ?)",
+                    [(chat_id, message_id, dialog_id) for chat_id, message_id in refs],
+                )
+                await self.conn.commit()
+            except Exception:
+                await self.conn.rollback()
+                raise
+        return dialog_id
+
+    async def find_appeal_by_group_message(self, group_id: int, message_id: int) -> Appeal | None:
+        """Appeal whose header, or one of whose conversation messages, is `message_id`."""
+        async with self.conn.execute(
+            "SELECT * FROM appeals WHERE group_message_id = ? "
+            "UNION ALL "
+            "SELECT a.* FROM message_refs r "
+            "JOIN messages m ON m.id = r.dialog_id JOIN appeals a ON a.id = m.appeal_id "
+            "WHERE r.chat_id = ? AND r.message_id = ? LIMIT 1",
+            (message_id, group_id, message_id),
+        ) as cur:
+            row = await cur.fetchone()
+            return Appeal.from_row(row) if row else None
+
+    async def find_appeal_by_user_message(self, user_id: int, message_id: int) -> Appeal | None:
+        """Appeal of `user_id` that the private-chat message `message_id` belongs to."""
+        async with self.conn.execute(
+            "SELECT a.* FROM message_refs r "
+            "JOIN messages m ON m.id = r.dialog_id JOIN appeals a ON a.id = m.appeal_id "
+            "WHERE r.chat_id = ? AND r.message_id = ? AND a.user_id = ?",
+            (user_id, message_id, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+            return Appeal.from_row(row) if row else None
+
+    async def dialog_usage(self, appeal_id: int, hours: int = 24) -> tuple[int, datetime | None]:
+        """Citizen messages on this appeal in the last `hours`, and the oldest one's time."""
+        since = (utcnow() - timedelta(hours=hours)).isoformat()
+        async with self.conn.execute(
+            "SELECT COUNT(*), MIN(created_at) FROM messages "
+            "WHERE appeal_id = ? AND direction = 'from_user' AND created_at >= ?",
+            (appeal_id, since),
+        ) as cur:
+            count, oldest = await cur.fetchone()
+            return count, datetime.fromisoformat(oldest) if oldest else None
+
+    async def list_open_appeals(self, user_id: int, limit: int = 8) -> list[Appeal]:
+        closed = ",".join(f"'{s}'" for s in sorted(CLOSED_STATUSES))
+        async with self.conn.execute(
+            f"SELECT * FROM appeals WHERE user_id = ? AND status NOT IN ({closed}) "
+            "ORDER BY id DESC LIMIT ?",
+            (user_id, limit),
+        ) as cur:
+            return [Appeal.from_row(r) for r in await cur.fetchall()]
+
+    async def list_dialog(self, appeal_id: int) -> list[DialogMessage]:
+        async with self.conn.execute(
+            "SELECT * FROM messages WHERE appeal_id = ? ORDER BY id", (appeal_id,)
+        ) as cur:
+            return [
+                DialogMessage(
+                    id=r["id"],
+                    appeal_id=r["appeal_id"],
+                    direction=r["direction"],
+                    kind=r["kind"],
+                    text=r["text"],
+                    file_id=r["file_id"],
+                    group_message_id=r["group_message_id"],
+                    user_message_id=r["user_message_id"],
+                    staff_id=r["staff_id"],
+                    created_at=datetime.fromisoformat(r["created_at"]),
+                )
+                for r in await cur.fetchall()
+            ]

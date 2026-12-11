@@ -9,7 +9,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 from bot.config import Config, load_config
 from bot.db import Database
-from bot.handlers import admin, appeal, start, status
+from bot.handlers import admin, appeal, dialog, start, status
 from bot.services.delivery import deliver_pending
 
 RETRY_INTERVAL_SEC = 300
@@ -21,7 +21,17 @@ def build_dispatcher(config: Config, db: Database) -> Dispatcher:
     dp = Dispatcher(storage=MemoryStorage())
     dp["config"] = config
     dp["db"] = db
-    dp.include_routers(admin.router, start.router, appeal.router, status.router)
+    # dialog goes before appeal: a citizen's reply to an operator must win over the
+    # appeal form's catch-all handlers, even mid-form. Its fallback goes last: it takes
+    # private messages that nothing else handled.
+    dp.include_routers(
+        admin.router,
+        dialog.router,
+        start.router,
+        appeal.router,
+        status.router,
+        dialog.fallback_router,
+    )
     return dp
 
 

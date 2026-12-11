@@ -15,7 +15,8 @@ from bot.keyboards import ConfirmCb, ConsentCb, DistrictCb, RegionCb, StatusCb, 
 from bot.main import build_dispatcher
 
 GROUP = -100500
-USER = User(id=42, is_bot=False, first_name="Secret", last_name="Person", username="secret_user")
+# A long, distinctive id: "42" could match a clock time like 11:42 in the header.
+USER = User(id=987654321, is_bot=False, first_name="Secret", last_name="Person", username="secret_user")
 ADMIN = User(id=7, is_bot=False, first_name="Admin")
 PRIVATE = Chat(id=USER.id, type="private")
 GROUP_CHAT = Chat(id=GROUP, type="supergroup", title="Control")

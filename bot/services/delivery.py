@@ -11,7 +11,13 @@ from pathlib import PurePosixPath
 from zoneinfo import ZoneInfo
 
 from aiogram import Bot
-from aiogram.types import BufferedInputFile, InputMediaPhoto, InputMediaVideo, ReplyParameters
+from aiogram.types import (
+    BufferedInputFile,
+    InputMediaPhoto,
+    InputMediaVideo,
+    Message,
+    ReplyParameters,
+)
 
 from bot import texts
 from bot.config import Config
@@ -96,11 +102,17 @@ async def _neutral_file(bot: Bot, file_id: str, stem: str) -> BufferedInputFile:
 
 
 async def _send_one(
-    bot: Bot, chat_id: int, a: Attachment, cap: str, reply: ReplyParameters, stem: str | None
-) -> None:
+    bot: Bot,
+    chat_id: int,
+    a: Attachment,
+    cap: str,
+    reply: ReplyParameters | None,
+    stem: str | None,
+) -> Message:
+    """Re-send one file by file_id (never forwarded). Returns the sent message."""
     if stem is not None and a.kind in RENAME_KINDS:
         # Sent as a plain document so Telegram shows only the neutral name.
-        await bot.send_document(
+        return await bot.send_document(
             chat_id,
             await _neutral_file(bot, a.file_id, stem),
             caption=cap,
@@ -108,17 +120,17 @@ async def _send_one(
             disable_content_type_detection=True,
         )
     elif a.kind == "photo":
-        await bot.send_photo(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+        return await bot.send_photo(chat_id, a.file_id, caption=cap, reply_parameters=reply)
     elif a.kind == "video":
-        await bot.send_video(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+        return await bot.send_video(chat_id, a.file_id, caption=cap, reply_parameters=reply)
     elif a.kind == "document":
-        await bot.send_document(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+        return await bot.send_document(chat_id, a.file_id, caption=cap, reply_parameters=reply)
     elif a.kind == "voice":
-        await bot.send_voice(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+        return await bot.send_voice(chat_id, a.file_id, caption=cap, reply_parameters=reply)
     elif a.kind == "audio":
-        await bot.send_audio(chat_id, a.file_id, caption=cap, reply_parameters=reply)
+        return await bot.send_audio(chat_id, a.file_id, caption=cap, reply_parameters=reply)
     elif a.kind == "video_note":
-        await bot.send_video_note(chat_id, a.file_id, reply_parameters=reply)
+        return await bot.send_video_note(chat_id, a.file_id, reply_parameters=reply)
 
 
 async def send_attachments(

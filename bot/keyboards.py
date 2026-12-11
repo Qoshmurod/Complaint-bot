@@ -36,6 +36,10 @@ class ConfirmCb(CallbackData, prefix="cnf"):
     action: str  # "send" / "abort"
 
 
+class DialogPickCb(CallbackData, prefix="dlg"):
+    appeal_id: int  # 0 = start a new appeal
+
+
 class StatusCb(CallbackData, prefix="st"):
     appeal_id: int
     status: str
@@ -122,4 +126,17 @@ def status_kb(appeal_id: int, current: str) -> InlineKeyboardMarkup:
             continue
         b.button(text=label, callback_data=StatusCb(appeal_id=appeal_id, status=key))
     b.adjust(2)
+    return b.as_markup()
+
+
+def dialog_pick_kb(appeals: list[tuple[int, str]]) -> InlineKeyboardMarkup:
+    """Choose which open appeal a message is about, or start a new one.
+
+    `appeals` holds (appeal_id, button label) pairs.
+    """
+    b = InlineKeyboardBuilder()
+    for appeal_id, label in appeals:
+        b.button(text=label, callback_data=DialogPickCb(appeal_id=appeal_id))
+    b.button(text=texts.BTN_NEW_APPEAL, callback_data=DialogPickCb(appeal_id=0))
+    b.adjust(1)
     return b.as_markup()

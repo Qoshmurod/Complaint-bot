@@ -22,6 +22,8 @@ class Config:
     phone_required: bool = False
     max_attachments: int = 10
     daily_limit: int = 5
+    # Max messages a citizen may send to operators per appeal per 24 hours.
+    dialog_daily_limit: int = 20
     timezone: str = "Asia/Tashkent"
 
 
@@ -39,5 +41,6 @@ def load_config() -> Config:
         phone_required=_bool("PHONE_REQUIRED", False),
         max_attachments=int(os.getenv("MAX_ATTACHMENTS", "10")),
         daily_limit=int(os.getenv("DAILY_LIMIT", "5")),
+        dialog_daily_limit=int(os.getenv("DIALOG_DAILY_LIMIT", "20")),
         timezone=os.getenv("TIMEZONE", "Asia/Tashkent"),
     )
