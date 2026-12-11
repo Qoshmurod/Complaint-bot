@@ -22,7 +22,7 @@ from bot.services import disk as disk_mod
 from bot.services import storage
 from bot.services.disk import DiskMonitor, DiskUsage
 from bot.services.storage import MAX_DOWNLOAD_BYTES, DiskFullError, store_pending
-from tests.test_flow import GROUP, USER, FakeSession, Harness
+from tests.test_flow import GROUP, GROUP_CHAT, USER, FakeSession, Harness
 
 BIG = MAX_DOWNLOAD_BYTES + 1
 
@@ -453,6 +453,144 @@ def test_cancel_leaves_write_mode():
             assert texts.WRITE_DONE in h.texts_to(USER.id)
             assert await h.dp.storage.get_state(key=_key(h)) is None
             assert await h.db.list_dialog(a.id) == []
+
+    asyncio.run(scenario())
+
+
+# --- 2b. Conversation files get the same storage rules ---------------------------
+async def _operator_file(h, a, file_id, name="operator_name.pdf"):
+    from aiogram.types import Document, Message, User
+
+    op = User(id=777000123, is_bot=False, first_name="Operator")
+    header = Message(
+        message_id=a.group_message_id, date=_now(), chat=GROUP_CHAT,
+        from_user=User(id=555, is_bot=True, first_name="Bot"), text="…",
+    )
+    await h.feed(
+        h._message(
+            chat=GROUP_CHAT, user=op, reply_to_message=header,
+            document=Document(file_id=file_id, file_unique_id=file_id, file_name=name),
+        )
+    )
+
+
+def _now():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc)
+
+
+def test_conversation_files_stored_with_sha256_both_ways():
+    async def scenario():
+        async with FeatureHarness() as h:
+            a = await _appeal(h)
+            await h.click(WriteCb(appeal_id=a.id))
+            await h.photo("cp1")
+            await h.text("Matnli xabar, fayl yo'q.")
+            await h.video("cv_big", BIG)
+            await _operator_file(h, a, "od1")
+
+            rows = {r.file_id or r.text: r for r in await h.db.list_dialog(a.id)}
+            photo, text, video, doc = (
+                rows["cp1"], rows["Matnli xabar, fayl yo'q."], rows["cv_big"], rows["od1"]
+            )
+            assert (photo.store_status, photo.sha256) == ("stored", sha("cp1"))
+            assert Path(photo.local_path).read_bytes() == content("cp1")
+            assert text.store_status is None and text.sha256 is None
+            assert (video.store_status, video.local_path, video.file_size) == ("remote", None, BIG)
+            assert "cv_big" not in h.session.get_files()
+            assert (doc.direction, doc.store_status, doc.sha256) == ("to_user", "stored", sha("od1"))
+            # The operator's document reaches the citizen renamed, from the local copy.
+            from aiogram.methods import SendDocument
+
+            (sent,) = [c for c in h.session.sent_to(USER.id) if isinstance(c, SendDocument)]
+            assert sent.document.filename.startswith("javob_000001")
+            assert sent.document.data == content("od1")
+
+    asyncio.run(scenario())
+
+
+def test_conversation_disk_full_sends_nothing(monkeypatch):
+    async def scenario():
+        async with FeatureHarness() as h:
+            a = await _appeal(h)
+            await h.click(WriteCb(appeal_id=a.id))
+            monkeypatch.setattr(storage, "free_bytes", lambda _path: 0)
+            group_before = len(h.session.sent_to(GROUP))
+            await h.photo("cp1")
+            assert texts.DIALOG_DISK_FULL in " ".join(h.texts_to(USER.id))
+            group_new = h.session.sent_to(GROUP)[group_before:]
+            # Only the admin alert reaches the group, not the citizen's photo.
+            assert len(group_new) == 1 and "Disk to'lgan" in group_new[0].text
+
+            user_before = len(h.session.sent_to(USER.id))
+            await _operator_file(h, a, "od1")
+            assert h.session.sent_to(USER.id)[user_before:] == []
+            assert any(
+                getattr(c, "text", None) == texts.DIALOG_OP_DISK_FULL
+                for c in h.session.sent_to(GROUP)
+            )
+            assert await h.db.list_dialog(a.id) == []
+
+    asyncio.run(scenario())
+
+
+def test_conversation_failed_download_retried_by_background_job():
+    async def scenario():
+        async with FeatureHarness(session=StoreSession(fail={"cp1"})) as h:
+            a = await _appeal(h)
+            await h.click(WriteCb(appeal_id=a.id))
+            await h.photo("cp1")
+            (row,) = await h.db.list_dialog(a.id)
+            assert row.store_status == "pending"  # posted anyway, by file_id
+            h.session.fail.clear()
+            assert await store_pending(h.bot, h.config, h.db) == 1
+            (row,) = await h.db.list_dialog(a.id)
+            assert (row.store_status, row.sha256) == ("stored", sha("cp1"))
+
+    asyncio.run(scenario())
+
+
+def test_old_messages_with_files_are_migrated_to_pending(tmp_path):
+    path = tmp_path / "old.db"
+
+    async def scenario():
+        db = Database(str(path))
+        await db.connect()
+        a = await db.create_appeal(
+            user_id=5, is_anonymous=True, region="R", district="D", body="b" * 30,
+            full_name=None, phone=None, attachments=[],
+        )
+        await db.close()
+        # Simulate the previous version: messages without the storage columns.
+        con = sqlite3.connect(path)
+        con.executescript(
+            """
+            DROP TABLE message_refs; DROP TABLE messages;
+            CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                appeal_id INTEGER NOT NULL, direction TEXT NOT NULL, kind TEXT NOT NULL,
+                text TEXT, file_id TEXT, group_message_id INTEGER NOT NULL,
+                user_message_id INTEGER, staff_id INTEGER, created_at TEXT NOT NULL);
+            CREATE TABLE message_refs (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+                dialog_id INTEGER NOT NULL, PRIMARY KEY (chat_id, message_id));
+            """
+        )
+        con.execute(
+            "INSERT INTO messages (appeal_id, direction, kind, text, file_id, group_message_id,"
+            " user_message_id, created_at) VALUES (?, 'from_user', 'photo', 'c', 'mp1', 1, 2,"
+            " '2026-12-01T10:00:00+00:00'), (?, 'from_user', 'text', 'hi', NULL, 3, 4,"
+            " '2026-12-01T10:00:00+00:00')",
+            (a.id, a.id),
+        )
+        con.commit()
+        con.close()
+
+        await db.connect()
+        photo, text = await db.list_dialog(a.id)
+        assert (photo.store_status, text.store_status) == ("pending", None)
+        (pending,) = await db.list_pending_attachments()
+        assert (pending.table, pending.attachment.file_id) == ("messages", "mp1")
+        await db.close()
 
     asyncio.run(scenario())
 

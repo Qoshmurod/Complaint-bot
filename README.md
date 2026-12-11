@@ -127,8 +127,16 @@ Pilot mode uses the standard cloud Bot API, which lets a bot download files only
 The group always gets files by `file_id`; anonymous documents and audio are renamed from
 the local copy when there is one.
 
-An existing database is upgraded on start: the new columns are added to `attachments`,
-and old rows get `pending`, so the background job downloads and hashes old files too.
+Files in **two-way messages** follow the same rules, in both directions and in `#note`
+notes: up to 20 MB they are saved and hashed *before* anything is sent (columns
+`local_path`, `sha256`, `file_size`, `file_unique_id`, `store_status` in `messages`;
+`store_status` is empty for text messages), larger ones keep `file_id` only. If the disk
+is full, the message is not sent: the citizen is asked to send it again later, an
+operator gets a warning reply in the group, and the admins get the disk-full alert.
+
+An existing database is upgraded on start: the new columns are added to `attachments`
+and `messages`, and old rows with a file get `pending`, so the background job downloads
+and hashes old files too.
 
 ## Disk alerts and disk-full protection
 
@@ -187,4 +195,4 @@ that two-way messages route correctly both ways, internal notes stay internal, c
 appeals and the daily limit are enforced, messages without Reply ask which appeal,
 old databases migrate, and no operator name or citizen identity crosses sides.
 `tests/test_features.py` covers disk alerts and disk-full handling, local copies with
-SHA-256, the "write about this appeal" button, and FSM state stored as JSON (Redis).
+SHA-256 (appeal attachments and two-way message files), the "write about this appeal" button, and FSM state stored as JSON (Redis).

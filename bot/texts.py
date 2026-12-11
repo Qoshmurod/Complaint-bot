@@ -187,7 +187,15 @@ DISK_FULL_USER = (
     "⚠️ Serverda vaqtincha joy yetishmayapti, fayllaringiz saqlanmadi. "
     "Murojaatingiz yo'qolmadi: birozdan so'ng «✅ Yuborish» tugmasini qayta bosing."
 )
+DIALOG_DISK_FULL = (
+    "⚠️ Serverda vaqtincha joy yetishmayapti, xabaringiz yuborilmadi. "
+    "Iltimos, birozdan so'ng qayta yuboring."
+)
 # Posted in the control group.
+DIALOG_OP_DISK_FULL = (
+    "⚠️ Disk to'lgan: fayl saqlanmadi va fuqaroga yuborilmadi. Diskda joy ochilgach "
+    "qayta yuboring."
+)
 DISK_ALERT = (
     "⚠️ <b>Server diski {percent}% to'ldi</b> (chegara: {threshold}%).\n"
     "Bo'sh joy: {free} GB / {total} GB. Diskni kengaytirish kerak."

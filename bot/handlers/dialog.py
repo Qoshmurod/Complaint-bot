@@ -11,6 +11,11 @@
 - "Write about this appeal" (My appeals) opens a write mode: every message goes to
   that appeal, with the same limits, until the citizen presses "Tugatish".
 
+Files in both directions (and in notes) follow the attachment rules: up to 20 MB they
+are saved to FILES_DIR with a SHA-256 hash before anything is sent; larger files keep
+their file_id only. If the disk is full, nothing is sent and the sender is asked to
+try again later.
+
 Anonymity rules match delivery.py: everything is re-sent by file_id (never forwarded),
 and documents/audio of anonymous appeals are re-uploaded under a neutral name.
 Operator documents/audio are always renamed, so the operator's file name never leaks.
@@ -51,6 +56,8 @@ from bot.services.delivery import (
     _send_one,
     format_group_message,
 )
+from bot.services.disk import DiskMonitor
+from bot.services.storage import DiskFullError, remove_local, store_attachments
 
 log = logging.getLogger(__name__)
 router = Router(name="dialog")
@@ -199,7 +206,12 @@ async def citizen_reply(message: Message, db: Database) -> dict | bool:
 # --- operator -> citizen ----------------------------------------------------
 @router.message(F.chat.type.in_(GROUP_TYPES), F.reply_to_message, operator_reply)
 async def on_operator_reply(
-    message: Message, dialog_appeal: Appeal, db: Database, bot: Bot
+    message: Message,
+    dialog_appeal: Appeal,
+    db: Database,
+    bot: Bot,
+    config: Config,
+    disk: DiskMonitor,
 ) -> None:
     appeal = dialog_appeal
     here = _reply_to(message.message_id)
@@ -208,6 +220,12 @@ async def on_operator_reply(
     staff_id = None if message.from_user.is_bot else message.from_user.id
 
     if _is_note(message):
+        try:
+            att = await _store(bot, config, att)
+        except DiskFullError:
+            await message.reply(texts.DIALOG_OP_DISK_FULL)
+            await disk.alert_full(bot)
+            return
         # Internal note: kept for the record and linked to the appeal, never sent.
         await db.add_dialog_message(
             appeal_id=appeal.id,
@@ -219,6 +237,7 @@ async def on_operator_reply(
             user_message_id=None,
             refs=[(message.chat.id, message.message_id)],
             staff_id=staff_id,
+            stored=att,
         )
         await _react(bot, message, "✍")
         return
@@ -239,11 +258,18 @@ async def on_operator_reply(
         return
 
     try:
+        att = await _store(bot, config, att)
+    except DiskFullError:
+        await message.reply(texts.DIALOG_OP_DISK_FULL)
+        await disk.alert_full(bot)
+        return
+    try:
         sent, extra = await _send_content(
             bot, appeal.user_id, header, footer, text, att, None, stem=f"javob_{appeal.number}"
         )
     except (TelegramAPIError, ValueError):
         log.warning("Could not send operator reply for appeal %s to the citizen", appeal.id)
+        remove_local(att)
         await message.reply(texts.DIALOG_USER_UNREACHABLE.format(number=appeal.number))
         return
 
@@ -258,11 +284,20 @@ async def on_operator_reply(
         refs=[(message.chat.id, message.message_id), (appeal.user_id, sent.message_id)]
         + [(appeal.user_id, mid) for mid in extra],
         staff_id=staff_id,
+        stored=att,
     )
     log.info("Operator reply for appeal %s delivered", appeal.id)
     # Quiet confirmation for the operators instead of an extra message.
     if not await _react(bot, message, "👍"):
         await bot.send_message(message.chat.id, "✅", reply_parameters=here)
+
+
+async def _store(bot: Bot, config: Config, att: Attachment | None) -> Attachment | None:
+    """Save the file (up to 20 MB) with its SHA-256. Raises DiskFullError."""
+    if att is None:
+        return None
+    (stored,) = await store_attachments(bot, config, [att])
+    return stored
 
 
 async def _react(bot: Bot, message: Message, emoji: str) -> bool:
@@ -296,12 +331,18 @@ async def _resume_after_answer(bot: Bot, config: Config, db: Database, appeal: A
 
 
 async def _post_to_group(
-    bot: Bot, db: Database, config: Config, uid: int, appeal_id: int, item: Outgoing
+    bot: Bot,
+    db: Database,
+    config: Config,
+    disk: DiskMonitor,
+    uid: int,
+    appeal_id: int,
+    item: Outgoing,
 ) -> tuple[str, Appeal | None, str]:
     """Post one citizen message under its appeal.
 
     Returns (outcome, appeal, detail); outcome is "sent", "closed", "too_big",
-    "limit" (detail: local time when writing is possible again) or "failed".
+    "limit" (detail: local time when writing is possible again), "disk_full" or "failed".
     """
     async with _locks[uid]:
         # Re-read: the status may have changed since the message was matched.
@@ -324,6 +365,12 @@ async def _post_to_group(
             local = until.astimezone(ZoneInfo(config.timezone)).strftime("%d.%m.%Y %H:%M")
             return "limit", appeal, local
 
+        try:
+            att = await _store(bot, config, att)
+        except DiskFullError:
+            await disk.alert_full(bot)
+            return "disk_full", appeal, ""
+
         header = texts.DIALOG_FROM_USER.format(number=appeal.number)
         stem = f"murojaat_{appeal.number}_xabar" if appeal.is_anonymous else None
         try:
@@ -339,6 +386,7 @@ async def _post_to_group(
             )
         except (TelegramAPIError, ValueError):
             log.exception("Could not post citizen message for appeal %s", appeal.id)
+            remove_local(att)
             return "failed", appeal, ""
 
         await db.add_dialog_message(
@@ -351,6 +399,7 @@ async def _post_to_group(
             user_message_id=item.user_message_id,
             refs=[(uid, item.user_message_id), (config.admin_group_id, sent.message_id)]
             + [(config.admin_group_id, mid) for mid in extra],
+            stored=att,
         )
         if appeal.status == "info_needed":
             await _resume_after_answer(bot, config, db, appeal)
@@ -365,6 +414,8 @@ def _outcome_text(outcome: str, appeal: Appeal | None, detail: str, config: Conf
         )
     if outcome == "too_big":
         return texts.ANON_FILE_TOO_BIG
+    if outcome == "disk_full":
+        return texts.DIALOG_DISK_FULL
     if outcome == "limit":
         return texts.DIALOG_LIMIT.format(limit=config.dialog_daily_limit, time=detail)
     if outcome == "sent":
@@ -386,7 +437,12 @@ def _too_long_text(item: Outgoing, number: str) -> str | None:
 
 @router.message(F.chat.type == "private", F.reply_to_message, citizen_reply)
 async def on_citizen_reply(
-    message: Message, dialog_appeal: Appeal, db: Database, config: Config, bot: Bot
+    message: Message,
+    dialog_appeal: Appeal,
+    db: Database,
+    config: Config,
+    bot: Bot,
+    disk: DiskMonitor,
 ) -> None:
     uid = message.from_user.id
     item = Outgoing.from_message(message)
@@ -398,7 +454,9 @@ async def on_citizen_reply(
         await message.answer(too_long)
         return
 
-    outcome, appeal, detail = await _post_to_group(bot, db, config, uid, dialog_appeal.id, item)
+    outcome, appeal, detail = await _post_to_group(
+        bot, db, config, disk, uid, dialog_appeal.id, item
+    )
     # Answer once per album, not once per photo.
     album = message.media_group_id
     first_of_album = album is None or album != _last_album.get(uid)
@@ -452,6 +510,7 @@ async def on_pick(
     db: Database,
     config: Config,
     bot: Bot,
+    disk: DiskMonitor,
 ) -> None:
     uid = call.from_user.id
     async with _locks[uid]:
@@ -479,12 +538,14 @@ async def on_pick(
         if too_long:
             notices.append(too_long)
             continue
-        outcome, appeal_now, detail = await _post_to_group(bot, db, config, uid, appeal.id, item)
+        outcome, appeal_now, detail = await _post_to_group(
+            bot, db, config, disk, uid, appeal.id, item
+        )
         if outcome == "sent":
             sent += 1
         else:
             notices.append(_outcome_text(outcome, appeal_now, detail, config))
-            if outcome in ("closed", "limit"):
+            if outcome in ("closed", "limit", "disk_full"):
                 break
     await call.answer()
     lines = []
@@ -543,7 +604,12 @@ async def on_write_done(message: Message, state: FSMContext) -> None:
 
 @router.message(F.chat.type == "private", DialogWrite.message, _write_content)
 async def on_write_message(
-    message: Message, state: FSMContext, db: Database, config: Config, bot: Bot
+    message: Message,
+    state: FSMContext,
+    db: Database,
+    config: Config,
+    bot: Bot,
+    disk: DiskMonitor,
 ) -> None:
     uid = message.from_user.id
     appeal_id = (await state.get_data()).get("write_appeal_id")
@@ -561,7 +627,9 @@ async def on_write_message(
         await message.answer(too_long)
         return
 
-    outcome, appeal_now, detail = await _post_to_group(bot, db, config, uid, appeal.id, item)
+    outcome, appeal_now, detail = await _post_to_group(
+        bot, db, config, disk, uid, appeal.id, item
+    )
     album = message.media_group_id
     first_of_album = album is None or album != _last_album.get(uid)
     _last_album[uid] = album

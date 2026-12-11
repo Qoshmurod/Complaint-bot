@@ -101,7 +101,18 @@ ATTACHMENT_STORAGE_COLUMNS = {
     ),
     "store_attempts": "INTEGER NOT NULL DEFAULT 0",
 }
+# Same columns on `messages` (two-way conversation files). Text messages have no file,
+# so store_status stays NULL for them.
+MESSAGE_STORAGE_COLUMNS = {
+    **{k: v for k, v in ATTACHMENT_STORAGE_COLUMNS.items() if k != "store_status"},
+    "store_status": (
+        "TEXT CHECK (store_status IS NULL "
+        "OR store_status IN ('stored','remote','pending','failed'))"
+    ),
+}
 STORE_MAX_ATTEMPTS = 5
+# Tables whose rows carry a Telegram file that is downloaded and hashed.
+FILE_TABLES = ("attachments", "messages")
 
 
 def utcnow() -> datetime:
@@ -133,6 +144,7 @@ class StoredAttachment:
     appeal_id: int
     attachment: Attachment
     attempts: int
+    table: str = "attachments"
 
 
 @dataclass(frozen=True)
@@ -147,6 +159,11 @@ class DialogMessage:
     user_message_id: int | None
     staff_id: int | None
     created_at: datetime
+    file_unique_id: str | None = None
+    file_size: int | None = None
+    local_path: str | None = None
+    sha256: str | None = None
+    store_status: str | None = None  # None for text messages
 
 
 @dataclass(frozen=True)
@@ -195,7 +212,8 @@ def _attachment(r: aiosqlite.Row) -> Attachment:
     return Attachment(
         kind=r["kind"],
         file_id=r["file_id"],
-        caption=r["caption"],
+        # `messages` rows keep their caption in `text`.
+        caption=r["caption"] if "caption" in r.keys() else r["text"],
         file_unique_id=r["file_unique_id"],
         file_size=r["file_size"],
         local_path=r["local_path"],
@@ -270,27 +288,38 @@ class Database:
             await self.conn.execute("PRAGMA foreign_keys = ON")
 
     async def _migrate_attachments(self) -> None:
-        """Add the local storage / SHA-256 columns to `attachments` if missing.
+        """Add the local storage / SHA-256 columns to `attachments` and `messages`.
 
-        Rows that existed before get store_status 'pending', so the background job
+        Rows that already had a file get store_status 'pending', so the background job
         downloads and hashes them too (files up to 20 MB).
         """
-        async with self.conn.execute("PRAGMA table_info(attachments)") as cur:
+        await self._add_storage_columns("attachments", ATTACHMENT_STORAGE_COLUMNS)
+        if await self._add_storage_columns("messages", MESSAGE_STORAGE_COLUMNS):
+            await self.conn.execute(
+                "UPDATE messages SET store_status = 'pending' "
+                "WHERE file_id IS NOT NULL AND store_status IS NULL"
+            )
+            await self.conn.commit()
+
+    async def _add_storage_columns(self, table: str, columns: dict[str, str]) -> bool:
+        """Add missing columns. Returns True if anything was added."""
+        async with self.conn.execute(f"PRAGMA table_info({table})") as cur:
             have = {r["name"] for r in await cur.fetchall()}
-        missing = [(n, t) for n, t in ATTACHMENT_STORAGE_COLUMNS.items() if n not in have]
+        missing = [(n, t) for n, t in columns.items() if n not in have]
         if not missing:
-            return
+            return False
         try:
             for name, decl in missing:
-                await self.conn.execute(f"ALTER TABLE attachments ADD COLUMN {name} {decl}")
+                await self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
             await self.conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_attachments_pending "
-                "ON attachments (id) WHERE store_status = 'pending'"
+                f"CREATE INDEX IF NOT EXISTS idx_{table}_pending "
+                f"ON {table} (id) WHERE store_status = 'pending'"
             )
             await self.conn.commit()
         except Exception:
             await self.conn.rollback()
             raise
+        return True
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -381,14 +410,22 @@ class Database:
             return [_attachment(r) for r in await cur.fetchall()]
 
     async def list_pending_attachments(self, limit: int = 20) -> list[StoredAttachment]:
-        async with self.conn.execute(
-            "SELECT * FROM attachments WHERE store_status = 'pending' ORDER BY id LIMIT ?",
-            (limit,),
-        ) as cur:
-            return [
-                StoredAttachment(r["id"], r["appeal_id"], _attachment(r), r["store_attempts"])
-                for r in await cur.fetchall()
-            ]
+        """Files still to download: appeal attachments, then conversation files."""
+        out: list[StoredAttachment] = []
+        for table in FILE_TABLES:
+            async with self.conn.execute(
+                f"SELECT * FROM {table} WHERE store_status = 'pending' ORDER BY id LIMIT ?",
+                (limit - len(out),),
+            ) as cur:
+                out += [
+                    StoredAttachment(
+                        r["id"], r["appeal_id"], _attachment(r), r["store_attempts"], table
+                    )
+                    for r in await cur.fetchall()
+                ]
+            if len(out) >= limit:
+                break
+        return out
 
     async def update_attachment_storage(
         self,
@@ -399,10 +436,13 @@ class Database:
         sha256: str | None = None,
         file_size: int | None = None,
         failed_attempt: bool = False,
+        table: str = "attachments",
     ) -> None:
+        if table not in FILE_TABLES:
+            raise ValueError(f"Unknown table: {table}")
         async with self._write_lock:
             await self.conn.execute(
-                "UPDATE attachments SET store_status = ?, local_path = COALESCE(?, local_path), "
+                f"UPDATE {table} SET store_status = ?, local_path = COALESCE(?, local_path), "
                 "sha256 = COALESCE(?, sha256), file_size = COALESCE(?, file_size), "
                 "store_attempts = store_attempts + ? WHERE id = ?",
                 (store_status, local_path, sha256, file_size, int(failed_attempt), attachment_id),
@@ -458,17 +498,28 @@ class Database:
         user_message_id: int | None,
         refs: list[tuple[int, int]],
         staff_id: int | None = None,
+        stored: Attachment | None = None,
     ) -> int:
-        """Store one conversation message and the (chat_id, message_id) pairs that map to it."""
+        """Store one conversation message and the (chat_id, message_id) pairs that map to it.
+
+        `stored` is the message's file with its storage fields (local copy, SHA-256).
+        """
+        f = stored if file_id is not None else None
         async with self._write_lock:
             try:
                 cur = await self.conn.execute(
                     "INSERT INTO messages (appeal_id, direction, kind, text, file_id, "
-                    "group_message_id, user_message_id, staff_id, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "group_message_id, user_message_id, staff_id, created_at, "
+                    "file_unique_id, file_size, local_path, sha256, store_status) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         appeal_id, direction, kind, text, file_id,
                         group_message_id, user_message_id, staff_id, utcnow().isoformat(),
+                        f.file_unique_id if f else None,
+                        f.file_size if f else None,
+                        f.local_path if f else None,
+                        f.sha256 if f else None,
+                        (f.store_status if f else "pending") if file_id is not None else None,
                     ),
                 )
                 dialog_id = cur.lastrowid
@@ -543,6 +594,11 @@ class Database:
                     user_message_id=r["user_message_id"],
                     staff_id=r["staff_id"],
                     created_at=datetime.fromisoformat(r["created_at"]),
+                    file_unique_id=r["file_unique_id"],
+                    file_size=r["file_size"],
+                    local_path=r["local_path"],
+                    sha256=r["sha256"],
+                    store_status=r["store_status"],
                 )
                 for r in await cur.fetchall()
             ]

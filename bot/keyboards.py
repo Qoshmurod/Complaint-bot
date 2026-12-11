@@ -152,7 +152,10 @@ def write_about_kb(numbers: list[tuple[int, str]]) -> InlineKeyboardMarkup | Non
         return None
     b = InlineKeyboardBuilder()
     for appeal_id, number in numbers:
-        b.button(text=texts.BTN_WRITE_ABOUT.format(number=number), callback_data=WriteCb(appeal_id=appeal_id))
+        b.button(
+            text=texts.BTN_WRITE_ABOUT.format(number=number),
+            callback_data=WriteCb(appeal_id=appeal_id),
+        )
     b.adjust(1)
     return b.as_markup()
 

@@ -169,7 +169,7 @@ async def store_attachments(bot: Bot, config: Config, items: list[Attachment]) -
 
 
 async def store_pending(bot: Bot, config: Config, db: Database) -> int:
-    """Background job: download attachments that are still 'pending'.
+    """Background job: download files still 'pending' (attachments and conversation).
 
     Returns how many were stored. Raises DiskFullError (nothing is marked failed then:
     they are retried once there is room).
@@ -179,7 +179,7 @@ async def store_pending(bot: Bot, config: Config, db: Database) -> int:
         try:
             f = await store_file(bot, config, row.attachment.file_id)
         except FileTooLargeError:
-            await db.update_attachment_storage(row.id, store_status="remote")
+            await db.update_attachment_storage(row.id, store_status="remote", table=row.table)
         except DiskFullError:
             raise
         except Exception:
@@ -189,11 +189,25 @@ async def store_pending(bot: Bot, config: Config, db: Database) -> int:
                 row.id, row.attempts + 1, ", giving up" if gave_up else "",
             )
             await db.update_attachment_storage(
-                row.id, store_status="failed" if gave_up else "pending", failed_attempt=True
+                row.id,
+                store_status="failed" if gave_up else "pending",
+                failed_attempt=True,
+                table=row.table,
             )
         else:
             await db.update_attachment_storage(
-                row.id, store_status="stored", local_path=f.path, sha256=f.sha256, file_size=f.size
+                row.id,
+                store_status="stored",
+                local_path=f.path,
+                sha256=f.sha256,
+                file_size=f.size,
+                table=row.table,
             )
             stored += 1
     return stored
+
+
+def remove_local(a: Attachment | None) -> None:
+    """Delete a local copy that no database row will point to."""
+    if a is not None and a.local_path:
+        Path(a.local_path).unlink(missing_ok=True)
