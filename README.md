@@ -20,18 +20,23 @@ Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite), optional Redis for FSM state
 | 11 | FSM state in Redis when `REDIS_URL` is set (forms survive restarts) | `main.py` |
 | 12 | Responsible person per region; new appeals assigned automatically (`/masul`) | `handlers/stats.py`, `db.py` |
 | 13 | Weekly report every Monday + `/hisobot`: counts by region/district, rating with 🟢/🟡/🔴 | `services/report.py` |
+| 14 | Access control: owner, super admin and operator roles approved by the owner (`/admin`, `/adminlar`) | `handlers/access.py`, `services/access.py` |
 
 ## Setup
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # fill BOT_TOKEN and ADMIN_GROUP_ID
+cp .env.example .env        # fill BOT_TOKEN, ADMIN_GROUP_ID and OWNER_ID
 python -m bot.main
 ```
 
 Getting `ADMIN_GROUP_ID`: add the bot to the control group (as admin), run the bot,
 send `/id` in the group, put the number into `.env`, restart.
+
+Getting `OWNER_ID`: send `/id` to the bot in a **private** chat; it answers with your own
+Telegram id. Put it into `.env` as `OWNER_ID`, restart, and press `/start` in the bot once
+(otherwise the bot cannot message you with access requests). See *Access control*.
 
 ### Redis (recommended for production)
 
@@ -55,8 +60,8 @@ to use memory storage (fine for local testing).
 `/start` → consent → **📝 Murojaat yuborish** → region → district → anonymous/open →
 (name → phone) → text (20–3500 chars) → attachments (≤10) → preview → **Yuborish** → number `№000123`.
 
-Commands: `/start`, `/new`, `/status`, `/cancel`, `/help`; in group: `/id`, `/masul`,
-`/masul_ochir`, `/hisobot`.
+Commands: `/start`, `/new`, `/status`, `/cancel`, `/help`, `/id`; staff: `/admin`;
+owner: `/adminlar`; in group: `/id`, `/masul`, `/masul_ochir`, `/hisobot`.
 
 **Write about this appeal.** `/status` (*📋 Mening murojaatlarim*) lists the citizen's
 last 10 appeals. Each open appeal gets a button *✍️ №000123 haqida yozish*. Pressing it
@@ -157,13 +162,64 @@ and hashes old files too.
 non-admin bot only sees replies to its own messages, so replies to an operator's earlier
 message would be missed.
 
+## Access control
+
+The bot has one **owner** (`OWNER_ID` in `.env`). Nobody can work with appeals unless the
+owner has approved them. Only the role stored in the bot's database counts: Telegram
+group administrator status gives no rights.
+
+| Action | Operator | Super admin | Owner |
+|---|:-:|:-:|:-:|
+| Change appeal status (buttons), reply to the citizen, `#note` internal notes | ✔ | ✔ | ✔ |
+| `/hisobot`, `/masul` (list) | ✔ | ✔ | ✔ |
+| `/masul` (set), `/masul_ochir` | ✘ | ✔ | ✔ |
+| Approve/reject requests, give/change/remove roles, `/adminlar` | ✘ | ✘ | ✔ |
+
+**Getting access.** A staff member opens the bot in a private chat and sends `/admin`.
+The owner gets a message with name, @username, Telegram id and time, and three buttons:
+*👮 Operator*, *⭐ Super admin*, *❌ Rad etish*. Both sides are told the result. One waiting
+request per person; after a rejection a new request is accepted 24 hours later. If the bot
+cannot message the owner, the request stays saved (the owner sees it in `/adminlar`) and
+the person is asked to try later. A button pressed again after the decision does nothing.
+
+**Owner panel.** `/adminlar` (or `/admin` sent by the owner) lists all staff with role and
+date given. Per person: *🔁* changes the role (operator ↔ super admin), *🗑* removes it after
+a *✅ Ha / ❌ Yo'q* confirmation. Removal also takes the person out of the control group
+(ban + unban, so they can be invited back later); this needs the bot's *Ban users* right
+in the group, otherwise the owner is told to remove them by hand. The person is notified
+about every change. Waiting requests are listed at the end with the same buttons.
+
+**In the control group** every action checks the role of the person who did it, read from
+the database each time, so a removed person loses access at once. Without a role: a button
+press gets a "Ruxsat yo'q" pop-up; a reply to an appeal is **not** sent to the citizen and
+the bot answers *⛔ Ruxsat yo'q. Botga /admin yuboring.* Messages sent anonymously "as the
+group" cannot be tied to a person and are refused (*turn off anonymous mode*).
+
+**Security.** Every owner button checks that the presser is the owner. Callback data
+carries only the action and the target user id; the current role is always read from the
+database. The owner is not stored in `roles` and cannot be changed or removed from inside
+the bot. Every decision is written to `role_events` (never deleted) and to the log.
+
+**Legacy mode.** With `OWNER_ID` empty the bot works as before access control (everyone in
+the control group can act; `/masul` changes are for Telegram group admins) and logs one
+WARNING at start. A non-numeric `OWNER_ID` stops the bot at start with a clear error.
+
+Tables `roles`, `access_requests` and `role_events` are created on start
+(`CREATE TABLE IF NOT EXISTS`), so existing databases upgrade with no data lost.
+
+**Moving an existing bot to roles:** send `/id` to the bot in a private chat, set
+`OWNER_ID`, restart; ask each current operator to send `/admin` and approve them one by
+one (until then they cannot act in the group); give the bot the *Ban users* right in the
+control group.
+
 ## Responsible persons and the weekly report
 
 ### Who is responsible for a region
 
 Each of the 14 regions can have one responsible person (a Telegram account). Every new
 appeal from that region is assigned to them automatically (`appeals.assigned_to`,
-`assigned_at`). Only **administrators of the control group** can change assignments.
+`assigned_at`). Only **super admins and the owner** can change assignments (see *Access
+control*; in legacy mode without `OWNER_ID`: administrators of the control group).
 
 | Command (in the control group) | What it does |
 |---|---|
@@ -235,7 +291,8 @@ the tables `responsibles`, `staff` and `bot_settings` are created.
   updates. This is disclosed in the disclaimer. Restrict access to the DB file.
 - Anonymous users are warned that files sent as *documents* keep EXIF/GPS metadata.
 - All user input is HTML-escaped; only the sender's own contact is accepted as phone.
-- Status buttons work only inside `ADMIN_GROUP_ID`. Keep that group private.
+- Status buttons work only inside `ADMIN_GROUP_ID`, and only for people the owner gave
+  a role (see *Access control*). Keep that group private.
 - Rate limit: `DAILY_LIMIT` appeals per user per 24h; `DIALOG_DAILY_LIMIT` citizen
   messages per appeal per 24h.
 - Two-way messages keep the same rules: re-sent by `file_id`, never forwarded; documents
@@ -268,3 +325,7 @@ SHA-256 (appeal attachments and two-way message files), the "write about this ap
 `tests/test_stats.py` covers automatic assignment, the deadline colours at their
 boundaries, the weekly report contents and message splitting, the Monday trigger (sent
 once, retried after a failure, skipped when stale), and the `/masul` and `/hisobot` commands.
+`tests/test_access.py` covers scenarios 1–10 of the Access Control TZ (no-role button and
+reply refused, request → approval, operator vs super admin on `/masul`, non-owner buttons,
+removal with ban/unban, one request and the 24-hour wait, anonymous admins, legacy mode,
+upgrading an existing database) plus role change, the owner panel and `/id`.

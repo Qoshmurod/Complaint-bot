@@ -10,7 +10,7 @@ from aiogram.fsm.storage.memory import MemoryStorage
 
 from bot.config import Config, load_config
 from bot.db import Database
-from bot.handlers import admin, appeal, dialog, start, stats, status
+from bot.handlers import access, admin, appeal, dialog, start, stats, status
 from bot.services.delivery import deliver_pending
 from bot.services.disk import DiskMonitor
 from bot.services.report import report_loop
@@ -41,6 +41,9 @@ def build_dispatcher(
     # appeal form's catch-all handlers, even mid-form. Its fallback goes last: it takes
     # private messages that nothing else handled.
     dp.include_routers(
+        # /admin, /adminlar and the owner's buttons go first: they must work even
+        # while a citizen form is half-filled.
+        access.router,
         admin.router,
         # Group commands (/masul, /hisobot) go before dialog: /masul is sent as a Reply.
         stats.router,
@@ -51,6 +54,17 @@ def build_dispatcher(
         dialog.fallback_router,
     )
     return dp
+
+
+def log_access_mode(config: Config) -> None:
+    """One line at start: roles on, or one WARNING for legacy mode."""
+    if config.owner_id is None:
+        log.warning(
+            "OWNER_ID is not set: access control is off (legacy mode), everyone in the "
+            "control group can work with appeals. Set OWNER_ID in .env."
+        )
+    else:
+        log.info("Access control on, owner %s", config.owner_id)
 
 
 async def retry_loop(bot: Bot, config: Config, db: Database, disk: DiskMonitor) -> None:
@@ -85,6 +99,7 @@ async def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     config = load_config()
+    log_access_mode(config)
     db = Database(config.db_path)
     await db.connect()
     bot = Bot(config.bot_token, default=DefaultBotProperties(parse_mode=ParseMode.HTML))

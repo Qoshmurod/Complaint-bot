@@ -18,6 +18,9 @@ def _bool(name: str, default: bool) -> bool:
 class Config:
     bot_token: str
     admin_group_id: int
+    # Telegram id of the bot owner. None = legacy mode: no roles, everyone in the
+    # control group may act (as before access control existed).
+    owner_id: int | None = None
     db_path: str = "data/appeals.db"
     phone_required: bool = False
     max_attachments: int = 10
@@ -80,6 +83,7 @@ def load_config() -> Config:
     return Config(
         bot_token=token,
         admin_group_id=int(group),
+        owner_id=_owner_id(os.getenv("OWNER_ID", "")),
         db_path=os.getenv("DB_PATH", "data/appeals.db"),
         phone_required=_bool("PHONE_REQUIRED", False),
         max_attachments=int(os.getenv("MAX_ATTACHMENTS", "10")),
@@ -104,3 +108,15 @@ def _weekday(raw: str) -> int:
     if not 0 <= value <= 6:
         raise RuntimeError("WEEKLY_REPORT_WEEKDAY must be 0 (Monday) to 6 (Sunday)")
     return value
+
+
+def _owner_id(raw: str) -> int | None:
+    raw = raw.strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or int(raw) <= 0:
+        raise RuntimeError(
+            "OWNER_ID must be your numeric Telegram user id, e.g. 123456789 "
+            "(send /id to the bot in a private chat)"
+        )
+    return int(raw)

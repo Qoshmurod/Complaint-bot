@@ -49,6 +49,7 @@ from bot.keyboards import (
     status_kb,
     write_kb,
 )
+from bot.services import access
 from bot.services.delivery import (
     CAPTION_LIMIT,
     MAX_DOWNLOAD_BYTES,
@@ -214,6 +215,16 @@ async def on_operator_reply(
     disk: DiskMonitor,
 ) -> None:
     appeal = dialog_appeal
+    # Role check before anything else: a reply from someone without a role is never
+    # forwarded to the citizen (and not stored as a note either).
+    denial = await access.group_message_denial(message, db, config)
+    if denial is not None:
+        log.warning(
+            "Reply on appeal %s refused for %s",
+            appeal.id, message.from_user.id if message.from_user else None,
+        )
+        await message.reply(denial)
+        return
     here = _reply_to(message.message_id)
     text = message.text
     att = None if text is not None else extract_attachment(message)
@@ -286,7 +297,7 @@ async def on_operator_reply(
         staff_id=staff_id,
         stored=att,
     )
-    log.info("Operator reply for appeal %s delivered", appeal.id)
+    log.info("Operator reply for appeal %s delivered (by %s)", appeal.id, staff_id)
     # Quiet confirmation for the operators instead of an extra message.
     if not await _react(bot, message, "👍"):
         await bot.send_message(message.chat.id, "✅", reply_parameters=here)

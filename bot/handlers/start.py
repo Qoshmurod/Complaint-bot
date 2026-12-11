@@ -41,3 +41,9 @@ async def cmd_help(message: Message) -> None:
 async def cmd_chat_id(message: Message) -> None:
     """Helper for setup: shows the group's chat id to put into ADMIN_GROUP_ID."""
     await message.reply(f"Chat ID: <code>{message.chat.id}</code>")
+
+
+@router.message(Command("id"), F.chat.type == "private")
+async def cmd_my_id(message: Message) -> None:
+    """Helper for setup: shows the person's own Telegram id (for OWNER_ID)."""
+    await message.answer(texts.MY_ID.format(id=message.from_user.id))

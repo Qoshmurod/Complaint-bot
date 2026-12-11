@@ -100,6 +100,37 @@ CREATE TABLE IF NOT EXISTS bot_settings (
     value TEXT NOT NULL
 );
 
+-- Access control. The owner is not stored here: the owner comes from OWNER_ID.
+CREATE TABLE IF NOT EXISTS roles (
+    user_id    INTEGER PRIMARY KEY,
+    role       TEXT    NOT NULL CHECK (role IN ('operator','super')),
+    name       TEXT    NOT NULL,
+    granted_by INTEGER,
+    granted_at TEXT    NOT NULL
+);
+
+-- At most one row per person: a waiting request, or the last rejection
+-- (for the 24-hour wait before a new request).
+CREATE TABLE IF NOT EXISTS access_requests (
+    user_id      INTEGER PRIMARY KEY,
+    name         TEXT    NOT NULL,
+    username     TEXT,
+    requested_at TEXT    NOT NULL,
+    status       TEXT    NOT NULL CHECK (status IN ('pending','rejected')),
+    decided_at   TEXT
+);
+
+-- Audit log of every access decision; rows are never deleted.
+CREATE TABLE IF NOT EXISTS role_events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id    INTEGER NOT NULL,
+    action     TEXT    NOT NULL CHECK (action IN ('request','grant','change','remove','reject')),
+    role       TEXT,
+    by_user    INTEGER,
+    created_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_role_events_user ON role_events (user_id, created_at);
+
 -- Every Telegram message (in either chat) that belongs to a conversation, so a reply
 -- to any of them can be routed back to its appeal.
 CREATE TABLE IF NOT EXISTS message_refs (
@@ -249,6 +280,25 @@ class Appeal:
 
 def _dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value else None
+
+
+@dataclass(frozen=True)
+class StaffRole:
+    user_id: int
+    role: str  # 'operator' / 'super'
+    name: str
+    granted_by: int | None
+    granted_at: datetime
+
+
+@dataclass(frozen=True)
+class AccessRequest:
+    user_id: int
+    name: str
+    username: str | None
+    requested_at: datetime
+    status: str  # 'pending' / 'rejected'
+    decided_at: datetime | None
 
 
 @dataclass(frozen=True)
@@ -833,6 +883,144 @@ class Database:
                 for r in await cur.fetchall()
             ]
 
+    # --- access control ----------------------------------------------------------
+    async def _event(self, user_id: int, action: str, role: str | None, by: int | None) -> None:
+        """Audit row; the caller holds the write lock and commits."""
+        await self.conn.execute(
+            "INSERT INTO role_events (user_id, action, role, by_user, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (user_id, action, role, by, utcnow().isoformat()),
+        )
+
+    async def get_role(self, user_id: int) -> StaffRole | None:
+        async with self.conn.execute(
+            "SELECT * FROM roles WHERE user_id = ?", (user_id,)
+        ) as cur:
+            r = await cur.fetchone()
+        return _staff_role(r) if r else None
+
+    async def list_roles(self) -> list[StaffRole]:
+        async with self.conn.execute(
+            "SELECT * FROM roles ORDER BY CASE role WHEN 'super' THEN 0 ELSE 1 END, granted_at"
+        ) as cur:
+            return [_staff_role(r) for r in await cur.fetchall()]
+
+    async def get_access_request(self, user_id: int) -> AccessRequest | None:
+        async with self.conn.execute(
+            "SELECT * FROM access_requests WHERE user_id = ?", (user_id,)
+        ) as cur:
+            r = await cur.fetchone()
+        return _access_request(r) if r else None
+
+    async def pending_requests(self) -> list[AccessRequest]:
+        async with self.conn.execute(
+            "SELECT * FROM access_requests WHERE status = 'pending' ORDER BY requested_at"
+        ) as cur:
+            return [_access_request(r) for r in await cur.fetchall()]
+
+    async def add_access_request(self, user_id: int, name: str, username: str | None) -> bool:
+        """Save a waiting request. False if one is already waiting (double /admin)."""
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                "INSERT INTO access_requests (user_id, name, username, requested_at, status) "
+                "VALUES (?, ?, ?, ?, 'pending') ON CONFLICT (user_id) DO UPDATE SET "
+                "name = excluded.name, username = excluded.username, "
+                "requested_at = excluded.requested_at, status = 'pending', decided_at = NULL "
+                "WHERE access_requests.status <> 'pending'",
+                (user_id, name, username, utcnow().isoformat()),
+            )
+            if cur.rowcount:
+                await self._event(user_id, "request", None, user_id)
+            await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def grant_request(self, user_id: int, role: str, by: int) -> AccessRequest | None:
+        """Approve a waiting request with `role`. None if it was already decided."""
+        if role not in ROLES:
+            raise ValueError(f"Unknown role: {role}")
+        async with self._write_lock:
+            try:
+                async with self.conn.execute(
+                    "SELECT * FROM access_requests WHERE user_id = ? AND status = 'pending'",
+                    (user_id,),
+                ) as cur:
+                    row = await cur.fetchone()
+                if row is None:
+                    return None
+                request = _access_request(row)
+                await self.conn.execute(
+                    "INSERT INTO roles (user_id, role, name, granted_by, granted_at) "
+                    "VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET "
+                    "role = excluded.role, name = excluded.name, "
+                    "granted_by = excluded.granted_by, granted_at = excluded.granted_at",
+                    (user_id, role, request.name, by, utcnow().isoformat()),
+                )
+                await self.conn.execute(
+                    "DELETE FROM access_requests WHERE user_id = ?", (user_id,)
+                )
+                await self._event(user_id, "grant", role, by)
+                await self.conn.commit()
+            except Exception:
+                await self.conn.rollback()
+                raise
+        return request
+
+    async def reject_request(self, user_id: int, by: int) -> AccessRequest | None:
+        """Reject a waiting request. None if it was already decided."""
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                "UPDATE access_requests SET status = 'rejected', decided_at = ? "
+                "WHERE user_id = ? AND status = 'pending'",
+                (utcnow().isoformat(), user_id),
+            )
+            if cur.rowcount:
+                await self._event(user_id, "reject", None, by)
+            await self.conn.commit()
+        if not cur.rowcount:
+            return None
+        return await self.get_access_request(user_id)
+
+    async def change_role(self, user_id: int, by: int) -> StaffRole | None:
+        """Operator <-> super admin. The new role is worked out from the stored one."""
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                "UPDATE roles SET role = CASE role WHEN 'operator' THEN 'super' ELSE 'operator' END, "
+                "granted_by = ?, granted_at = ? WHERE user_id = ?",
+                (by, utcnow().isoformat(), user_id),
+            )
+            if not cur.rowcount:
+                await self.conn.commit()
+                return None
+            async with self.conn.execute(
+                "SELECT * FROM roles WHERE user_id = ?", (user_id,)
+            ) as c:
+                updated = _staff_role(await c.fetchone())
+            await self._event(user_id, "change", updated.role, by)
+            await self.conn.commit()
+        return updated
+
+    async def remove_role(self, user_id: int, by: int) -> StaffRole | None:
+        """Take the role away. Returns what was removed, None if there was nothing."""
+        async with self._write_lock:
+            async with self.conn.execute(
+                "SELECT * FROM roles WHERE user_id = ?", (user_id,)
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None:
+                return None
+            removed = _staff_role(row)
+            await self.conn.execute("DELETE FROM roles WHERE user_id = ?", (user_id,))
+            await self._event(user_id, "remove", removed.role, by)
+            await self.conn.commit()
+        return removed
+
+    async def role_events(self, user_id: int) -> list[tuple[str, str | None, int | None]]:
+        async with self.conn.execute(
+            "SELECT action, role, by_user FROM role_events WHERE user_id = ? ORDER BY id",
+            (user_id,),
+        ) as cur:
+            return [(r["action"], r["role"], r["by_user"]) for r in await cur.fetchall()]
+
     # --- settings -------------------------------------------------------------
     async def get_setting(self, key: str) -> str | None:
         async with self.conn.execute(
@@ -849,6 +1037,23 @@ class Database:
                 (key, value),
             )
             await self.conn.commit()
+
+
+ROLES = ("operator", "super")
+
+
+def _staff_role(r) -> StaffRole:
+    return StaffRole(
+        r["user_id"], r["role"], r["name"], r["granted_by"],
+        datetime.fromisoformat(r["granted_at"]),
+    )
+
+
+def _access_request(r) -> AccessRequest:
+    return AccessRequest(
+        r["user_id"], r["name"], r["username"], datetime.fromisoformat(r["requested_at"]),
+        r["status"], _dt(r["decided_at"]),
+    )
 
 
 def _iso(moment: datetime) -> str:

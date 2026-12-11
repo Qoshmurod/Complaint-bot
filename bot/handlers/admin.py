@@ -9,6 +9,7 @@ from bot import texts
 from bot.config import Config
 from bot.db import Database
 from bot.keyboards import StatusCb, status_kb
+from bot.services import access
 from bot.services.delivery import format_group_message
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,12 @@ async def on_status(
     # Only buttons pressed inside the configured control group are honoured.
     if call.message is None or call.message.chat.id != config.admin_group_id:
         await call.answer("Ruxsat yo'q", show_alert=True)
+        return
+    # Only the role stored in the bot counts; Telegram group admin status gives none.
+    denial = await access.callback_denial(call.from_user, db, config)
+    if denial is not None:
+        log.warning("Status change of appeal %s refused for %s", callback_data.appeal_id, call.from_user.id)
+        await call.answer(denial, show_alert=True)
         return
     if callback_data.status not in texts.STATUSES:
         await call.answer()

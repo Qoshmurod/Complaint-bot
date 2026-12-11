@@ -179,3 +179,53 @@ def masul_regions_kb(uid: int) -> InlineKeyboardMarkup:
     b.button(text=texts.BTN_CANCEL, callback_data=MasulCb(code="x", uid=uid))
     b.adjust(2)
     return b.as_markup()
+
+
+# --- access control -------------------------------------------------------------
+# Callback data carries only the action and the target user id. The role is always
+# read from the database, and every handler checks that the presser is the owner.
+class AccessCb(CallbackData, prefix="acc"):
+    action: str  # "op" / "super" / "rej"
+    uid: int
+
+
+class PanelCb(CallbackData, prefix="pnl"):
+    # "chg" / "del" / "yes" / "back"; "op" / "super" / "rej" decide a waiting request
+    # from the panel (same as AccessCb, but the panel is redrawn afterwards).
+    action: str
+    uid: int
+
+
+def access_request_kb(uid: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text=texts.BTN_GRANT_OPERATOR, callback_data=AccessCb(action="op", uid=uid))
+    kb.button(text=texts.BTN_GRANT_SUPER, callback_data=AccessCb(action="super", uid=uid))
+    kb.button(text=texts.BTN_REJECT, callback_data=AccessCb(action="rej", uid=uid))
+    kb.adjust(2, 1)
+    return kb.as_markup()
+
+
+def staff_panel_kb(staff: list[int], pending: list[int]) -> InlineKeyboardMarkup | None:
+    """Rows numbered like the panel text: change/remove per person, then requests."""
+    kb = InlineKeyboardBuilder()
+    sizes = []
+    for n, uid in enumerate(staff, 1):
+        kb.button(text=texts.BTN_CHANGE_ROLE.format(n=n), callback_data=PanelCb(action="chg", uid=uid))
+        kb.button(text=texts.BTN_REMOVE.format(n=n), callback_data=PanelCb(action="del", uid=uid))
+        sizes.append(2)
+    for n, uid in enumerate(pending, 1):
+        kb.button(text=f"👮 {n}", callback_data=PanelCb(action="op", uid=uid))
+        kb.button(text=f"⭐ {n}", callback_data=PanelCb(action="super", uid=uid))
+        kb.button(text=f"❌ {n}", callback_data=PanelCb(action="rej", uid=uid))
+        sizes.append(3)
+    if not sizes:
+        return None
+    kb.adjust(*sizes)
+    return kb.as_markup()
+
+
+def confirm_remove_kb(uid: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text=texts.BTN_YES, callback_data=PanelCb(action="yes", uid=uid))
+    kb.button(text=texts.BTN_NO, callback_data=PanelCb(action="back", uid=0))
+    return kb.as_markup()

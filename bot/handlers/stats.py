@@ -15,6 +15,7 @@ from bot.config import Config
 from bot.db import Database, utcnow
 from bot.keyboards import MasulCb, masul_regions_kb
 from bot.regions import REGIONS, find_region
+from bot.services import access
 from bot.services.report import build_report, local_midnight, render_report, send_report
 
 log = logging.getLogger(__name__)
@@ -46,6 +47,15 @@ async def is_group_admin(bot: Bot, config: Config, message: Message, user: User 
         log.warning("Could not check admin rights of %s", user.id)
         return False
     return member.status in ADMIN_STATUSES
+
+
+async def change_denial(bot: Bot, config: Config, db: Database, message: Message) -> str | None:
+    """Who may change responsible persons: super admin and owner (legacy: group admins)."""
+    if access.enabled(config):
+        return await access.group_message_denial(message, db, config, need=access.SUPER)
+    if await is_group_admin(bot, config, message, message.from_user):
+        return None
+    return texts.MASUL_ADMINS_ONLY
 
 
 async def masul_list(db: Database) -> str:
@@ -88,10 +98,15 @@ async def on_masul(
     args = (command.args or "").split()
     target = message.reply_to_message.from_user if message.reply_to_message else None
     if target is None and not args:
+        denial = await access.group_message_denial(message, db, config)
+        if denial is not None:
+            await message.reply(denial)
+            return
         await message.reply(await masul_list(db))
         return
-    if not await is_group_admin(bot, config, message, message.from_user):
-        await message.reply(texts.MASUL_ADMINS_ONLY)
+    denial = await change_denial(bot, config, db, message)
+    if denial is not None:
+        await message.reply(denial)
         return
     by = message.from_user.id if message.from_user else None
 
@@ -134,14 +149,20 @@ async def on_masul_pick(
     if call.message is None or call.message.chat.id != config.admin_group_id:
         await call.answer("Ruxsat yo'q", show_alert=True)
         return
-    try:
-        member = await bot.get_chat_member(config.admin_group_id, call.from_user.id)
-        allowed = member.status in ADMIN_STATUSES
-    except TelegramAPIError:
-        allowed = False
-    if not allowed:
-        await call.answer(texts.MASUL_ADMINS_ONLY, show_alert=True)
-        return
+    if access.enabled(config):
+        denial = await access.callback_denial(call.from_user, db, config, need=access.SUPER)
+        if denial is not None:
+            await call.answer(denial, show_alert=True)
+            return
+    else:
+        try:
+            member = await bot.get_chat_member(config.admin_group_id, call.from_user.id)
+            allowed = member.status in ADMIN_STATUSES
+        except TelegramAPIError:
+            allowed = False
+        if not allowed:
+            await call.answer(texts.MASUL_ADMINS_ONLY, show_alert=True)
+            return
     if callback_data.code == "x":
         await call.message.edit_text(texts.MASUL_CANCELLED)
         await call.answer()
@@ -161,8 +182,9 @@ async def on_masul_remove(
 ) -> None:
     if not in_control_group(message, config):
         return
-    if not await is_group_admin(bot, config, message, message.from_user):
-        await message.reply(texts.MASUL_ADMINS_ONLY)
+    denial = await change_denial(bot, config, db, message)
+    if denial is not None:
+        await message.reply(denial)
         return
     query = (command.args or "").strip()
     code = find_region(query)
@@ -171,7 +193,7 @@ async def on_masul_remove(
         return
     region = escape(REGIONS[code][0])
     if await db.remove_responsible(code):
-        log.info("Responsible for %s removed", code)
+        log.info("Responsible for %s removed by %s", code, message.from_user.id if message.from_user else None)
         await message.reply(texts.MASUL_REMOVED.format(region=region))
     else:
         await message.reply(texts.MASUL_NOT_SET.format(region=region))
@@ -196,6 +218,10 @@ async def on_report(
     message: Message, command: CommandObject, db: Database, config: Config, bot: Bot
 ) -> None:
     if not in_control_group(message, config):
+        return
+    denial = await access.group_message_denial(message, db, config)
+    if denial is not None:
+        await message.reply(denial)
         return
     tz = ZoneInfo(config.timezone)
     now = utcnow()

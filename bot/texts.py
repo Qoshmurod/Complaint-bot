@@ -277,3 +277,53 @@ MASUL_NEED_TARGET = (
     "Telegram ID ni qo'shing: <code>/masul {code} 123456789</code>"
 )
 MASUL_NO_BOTS = "Botni mas'ul qilib bo'lmaydi."
+
+# --- access control (owner, super admin, operator) -----------------------------
+ROLE_NAMES = {"operator": "Operator", "super": "Super admin", "owner": "Ega"}
+ACCESS_SENT = "✅ So'rovingiz bot egasiga yuborildi. Javobni kuting."
+ACCESS_PENDING = "⏳ So'rovingiz ko'rib chiqilmoqda."
+ACCESS_HAS_ROLE = "Sizning rolingiz: {role}."
+ACCESS_GRANTED = "✅ Sizga «{role}» roli berildi. Nazorat guruhiga qo'shilishni so'rang."
+ACCESS_REJECTED = "❌ So'rovingiz rad etildi."
+ACCESS_REMOVED = "Sizning rolingiz olib tashlandi."
+ACCESS_DENIED = "⛔ Ruxsat yo'q. Botga /admin yuboring."
+ACCESS_ANONYMOUS = "Murojaatlar bilan ishlash uchun anonim rejimni o'chiring."
+OWNER_REQUEST = "🔔 Yangi so'rov: {name} (@{username}), ID {id}. Qaysi rol berilsin?"
+OWNER_REQUEST_NO_USERNAME = "🔔 Yangi so'rov: {name}, ID {id}. Qaysi rol berilsin?"
+# Not in TZ section 9; short texts in the same style.
+ACCESS_DENIED_POPUP = "Ruxsat yo'q"
+ACCESS_SUPER_ONLY = "⛔ Bu amal faqat super admin va bot egasiga ruxsat etilgan."
+ACCESS_TRY_LATER = "⏳ So'rovingiz rad etilgan. Yangi so'rovni {time} dan keyin yuborishingiz mumkin."
+ACCESS_OWNER_UNREACHABLE = (
+    "⚠️ So'rovingiz saqlandi, lekin bot egasiga hozir yetkazib bo'lmadi. "
+    "Keyinroq qayta urinib ko'ring."
+)
+ACCESS_OFF = "Bu botda rollar yoqilmagan (bot egasi sozlanmagan)."
+ACCESS_CHANGED = "🔁 Sizning rolingiz o'zgartirildi: «{role}»."
+ACCESS_ALREADY_DECIDED = "Allaqachon hal qilingan"
+ACCESS_OWNER_SELF = "O'zingizning rolingizni o'zgartirib bo'lmaydi."
+OWNER_REQUEST_TIME = "🕒 {time}"
+OWNER_DECIDED_GRANT = "✅ «{role}» roli berildi ({by}, {time})."
+OWNER_DECIDED_REJECT = "❌ Rad etildi ({by}, {time})."
+BTN_GRANT_OPERATOR = "👮 Operator"
+BTN_GRANT_SUPER = "⭐ Super admin"
+BTN_REJECT = "❌ Rad etish"
+BTN_CHANGE_ROLE = "🔁 {n}"
+BTN_REMOVE = "🗑 {n}"
+BTN_YES = "✅ Ha"
+BTN_NO = "❌ Yo'q"
+PANEL_TITLE = "👥 <b>Xodimlar</b>"
+PANEL_EMPTY = "Hali hech kimga rol berilmagan. Xodim botga /admin yuborsin."
+PANEL_LINE = "{n}. <b>{name}</b> — {role}, {date} (ID <code>{id}</code>)"
+PANEL_PENDING_TITLE = "⏳ <b>Kutilayotgan so'rovlar</b>"
+PANEL_PENDING_LINE = "{n}. {who}, ID <code>{id}</code>, {time}"
+PANEL_HELP = "🔁 — rolni almashtirish (operator ↔ super admin), 🗑 — olib tashlash."
+PANEL_CONFIRM_REMOVE = "🗑 <b>{name}</b> ({role}) rolini olib tashlaysizmi? Nazorat guruhidan ham chiqariladi."
+PANEL_REMOVED = "🗑 <b>{name}</b> roli olib tashlandi va nazorat guruhidan chiqarildi."
+PANEL_REMOVED_KICK_FAILED = (
+    "🗑 <b>{name}</b> roli olib tashlandi. Botda «Foydalanuvchilarni bloklash» huquqi "
+    "yo'q, uni nazorat guruhidan qo'lda chiqaring."
+)
+PANEL_CHANGED = "🔁 <b>{name}</b> endi: {role}."
+PANEL_NOT_FOUND = "Bu xodimning roli allaqachon o'zgargan."
+MY_ID = "Sizning Telegram ID: <code>{id}</code>"
