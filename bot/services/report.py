@@ -99,6 +99,10 @@ class Report:
     full: bool = False
     statuses: Counter = field(default_factory=Counter)
     colours: Counter = field(default_factory=Counter)
+    region_colours: dict[str, Counter] = field(default_factory=dict)  # region -> colours
+    # Bounds of the report period in UTC (used for the Excel file name).
+    start: datetime | None = None
+    end: datetime | None = None
 
 
 def _fmt(moment: datetime, tz: ZoneInfo, with_time: bool) -> str:
@@ -138,13 +142,17 @@ async def build_report(
     by_district: dict[str, Counter] = defaultdict(Counter)
     statuses: Counter = Counter()
     colours: Counter = Counter()
+    region_colours: dict[str, Counter] = defaultdict(Counter)
     rows = await db.appeals_between(start, end)
     for row in rows:
         by_district[row.region][row.district] += 1
         statuses[row.status] += 1
-        colours[colour_of(row)] += 1
+        colour = colour_of(row)
+        colours[colour] += 1
+        region_colours[row.region][colour] += 1
         if row.due_at is not None:
             colours[EXTENDED] += 1
+            region_colours[row.region][EXTENDED] += 1
 
     responsibles = await db.list_responsibles()
     names = await db.staff_names()
@@ -193,6 +201,9 @@ async def build_report(
         full=full,
         statuses=statuses,
         colours=colours,
+        region_colours=dict(region_colours),
+        start=start,
+        end=end,
     )
 
 
@@ -379,11 +390,16 @@ def split_message(text: str, limit: int = MESSAGE_LIMIT) -> list[str]:
     return [p for p in parts if p.strip()] or [text[:limit]]
 
 
-async def send_report(bot: Bot, chat_id: int, text: str, reply_to: int | None = None) -> None:
-    for i, part in enumerate(split_message(text)):
+async def send_report(
+    bot: Bot, chat_id: int, text: str, reply_to: int | None = None, reply_markup=None
+) -> None:
+    """Send a report in parts; `reply_markup` goes under the last part."""
+    parts = split_message(text)
+    for i, part in enumerate(parts):
         await bot.send_message(
             chat_id, part, reply_to_message_id=reply_to if i == 0 else None,
             disable_web_page_preview=True,
+            reply_markup=reply_markup if i == len(parts) - 1 else None,
         )
 
 
@@ -428,16 +444,22 @@ def period_bounds(
     return local_midnight(first, tz), now + timedelta(seconds=1)
 
 
-async def period_report_text(
+async def period_report(
     db: Database, config: Config, period: str, previous: bool, now: datetime | None = None
-) -> str:
+) -> Report:
+    """Full report of a calendar period; the rating covers the same period."""
     now = now or utcnow()
     start, end = period_bounds(period, previous, now, config)
-    report = await build_report(
+    return await build_report(
         db, config, title=texts.REPORT_PERIOD_TITLES[period], start=start, end=end,
         rating_start=start, rating_end=end, now=now, full=True,
     )
-    return render_report(report)
+
+
+async def period_report_text(
+    db: Database, config: Config, period: str, previous: bool, now: datetime | None = None
+) -> str:
+    return render_report(await period_report(db, config, period, previous, now))
 
 
 def latest_trigger(now: datetime, config: Config) -> datetime:

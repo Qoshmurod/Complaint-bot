@@ -255,7 +255,8 @@ REPORT_RANGE_TOO_LONG = "Davr {max} kundan oshmasin."
 REPORT_MENU = (
     "📊 <b>Hisobot</b>\n"
     "Davrni tanlang. Boshqa davr uchun sanalarni yozing: "
-    "<code>/hisobot 01.01.2026 31.12.2026</code>"
+    "<code>/hisobot 01.01.2026 31.12.2026</code>\n"
+    "Har bir hisobot ostida 📥 Excel fayl tugmasi bor."
 )
 REPORT_PRIVATE_DENIED = (
     "⛔ Hisobotni bot egasi, super adminlar va ega ruxsat bergan xodimlar oladi. "
@@ -278,6 +279,8 @@ REPORT_PERIOD_BUTTONS = {
     ("y", 1): "◀️ O'tgan yil",
 }
 REPORT_MAKING = "⏳ Tayyorlanmoqda…"
+BTN_EXCEL = "📥 Excel faylini olish"
+REPORT_EXCEL_CAPTION = "📊 {title}\n🗓 {period}"
 REPORT_REPUBLIC = "🇺🇿 <b>Respublika bo'yicha:</b> {total} ta murojaat"
 REPORT_STATUS_LINE = (
     "✅ Hal qilindi: {resolved} · ❌ Rad etildi: {rejected} · 🔎 Ko'rib chiqilmoqda: {open}"

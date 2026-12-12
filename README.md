@@ -23,6 +23,7 @@ Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite), optional Redis for FSM state
 | 14 | Access control: owner, super admin and operator roles approved by the owner (`/admin`, `/adminlar`) | `handlers/access.py`, `services/access.py` |
 | 15 | Deadline extension to one month (extra checking allowed by law), counted in the rating | `handlers/admin.py`, `services/deadline.py` |
 | 16 | Period reports in a private chat (week / month / half-year / year) for the owner, super admins and report viewers | `handlers/stats.py`, `services/report.py` |
+| 17 | Excel (.xlsx) version of every private report: summary, regions, districts, rating, charts | `handlers/stats.py`, `services/excel.py` |
 
 ## Setup
 
@@ -312,6 +313,21 @@ period up to now, "O'tgan" the previous whole one, in local time. `/hisobot 01.0
 - every region (zeros too) with its count and share, and its districts;
 - the responsible-person rating for appeals received in that period.
 
+Under every private report there is a **📥 Excel faylini olish** button. It makes the
+same report again (so it is up to date) and sends it as `hisobot_DD.MM.YYYY-DD.MM.YYYY.xlsx`
+with four sheets:
+
+| Sheet | Contents |
+|---|---|
+| Umumiy | republic total, resolved / rejected / still open, deadline colours, extended count, pie chart |
+| Viloyatlar | every region (zeros too): count, share, green / yellow / red / in progress / extended, bar chart |
+| Tumanlar | every district with appeals: count, share in its region and in the republic (filter on) |
+| Reyting | responsible persons: place, colours, rated appeals, score; also people and regions with nothing rated |
+
+The file holds counts and the names of responsible persons only, never citizens' data.
+Names are written as plain text, so a name starting with `=` cannot run as a formula.
+Needs `openpyxl` (in `requirements.txt`).
+
 Access is checked on every button press, so a removed person loses it at once. In legacy
 mode (no `OWNER_ID`) private reports are off.
 
@@ -371,6 +387,9 @@ once, retried after a failure, skipped when stale), and the `/masul` and `/hisob
 after the usual deadline or when closed, colours against the new date), the colour bars,
 calendar periods (including the new year), period reports with every region, the report
 viewer role, and access to private reports.
+`tests/test_excel_report.py` covers the Excel file (sheets, every region, districts with
+shares, rating, charts, a formula-looking name kept as text, file names), the Excel button
+under period and date-range reports, a forged over-long range, and access on every press.
 `tests/test_access.py` covers scenarios 1–10 of the Access Control TZ (no-role button and
 reply refused, request → approval, operator vs super admin on `/masul`, non-owner buttons,
 removal with ban/unban, one request and the 24-hour wait, anonymous admins, legacy mode,

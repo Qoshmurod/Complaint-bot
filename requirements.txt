@@ -4,3 +4,5 @@ python-dotenv>=1.0
 tzdata>=2024.1
 # FSM storage in Redis (used when REDIS_URL is set); same range as aiogram[redis]
 redis>=6.2,<8
+# Excel (.xlsx) reports in the private /hisobot
+openpyxl>=3.1,<4

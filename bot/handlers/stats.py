@@ -4,7 +4,9 @@
 - Private chat: /hisobot for the owner, super admins and report viewers: buttons for
   the current / previous week, month, half-year and year, or a date range. These
   reports show the republic total, every region (zeros too) and its districts.
+  Every private report has a button that sends the same report as an Excel file.
 """
+import asyncio
 import logging
 from datetime import datetime, timedelta
 from html import escape
@@ -14,18 +16,20 @@ from aiogram import Bot, F, Router
 from aiogram.enums import ChatMemberStatus
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
-from aiogram.types import CallbackQuery, Message, User
+from aiogram.types import BufferedInputFile, CallbackQuery, Message, User
 
 from bot import texts
 from bot.config import Config
 from bot.db import Database, utcnow
-from bot.keyboards import MasulCb, ReportCb, masul_regions_kb, report_menu_kb
+from bot.keyboards import ExcelCb, MasulCb, ReportCb, excel_kb, masul_regions_kb, report_menu_kb
 from bot.regions import REGIONS, find_region
 from bot.services import access
+from bot.services.excel import build_workbook, file_name, period_code
 from bot.services.report import (
+    Report,
     build_report,
     local_midnight,
-    period_report_text,
+    period_report,
     render_report,
     send_report,
 )
@@ -292,7 +296,11 @@ async def on_private_report(
         db, config, title=texts.REPORT_ON_DEMAND, start=start, end=end,
         rating_start=start, rating_end=end, now=utcnow(), full=True,
     )
-    await send_report(bot, message.chat.id, render_report(report))
+    a, b = period_code(start, end, ZoneInfo(config.timezone))
+    await send_report(
+        bot, message.chat.id, render_report(report),
+        reply_markup=excel_kb(ExcelCb(period="d", a=a, b=b)),
+    )
 
 
 @router.callback_query(ReportCb.filter())
@@ -311,8 +319,65 @@ async def on_report_period(
         await call.answer()
         return
     await call.answer(texts.REPORT_MAKING)
-    text = await period_report_text(db, config, callback_data.period, bool(callback_data.prev))
+    report = await period_report(db, config, callback_data.period, bool(callback_data.prev))
     log.info(
         "Period report %s/%s made for %s", callback_data.period, callback_data.prev, call.from_user.id
     )
-    await send_report(bot, call.message.chat.id, text)
+    await send_report(
+        bot, call.message.chat.id, render_report(report),
+        reply_markup=excel_kb(ExcelCb(period=callback_data.period, prev=callback_data.prev)),
+    )
+
+
+def _range_from_codes(a: str, b: str, config: Config) -> tuple[datetime, datetime] | None:
+    try:
+        first, last = (datetime.strptime(x, "%Y%m%d").date() for x in (a, b))
+    except ValueError:
+        return None
+    if last < first or (last - first).days + 1 > MAX_REPORT_DAYS:
+        return None
+    tz = ZoneInfo(config.timezone)
+    return local_midnight(first, tz), local_midnight(last + timedelta(days=1), tz)
+
+
+async def _excel_report(db: Database, config: Config, data: ExcelCb) -> Report | None:
+    """The report the Excel button stands for: made again now, so it is up to date."""
+    if data.period in texts.REPORT_PERIOD_TITLES and data.prev in (0, 1):
+        return await period_report(db, config, data.period, bool(data.prev))
+    if data.period == "d":
+        bounds = _range_from_codes(data.a, data.b, config)
+        if bounds is None:
+            return None
+        start, end = bounds
+        return await build_report(
+            db, config, title=texts.REPORT_ON_DEMAND, start=start, end=end,
+            rating_start=start, rating_end=end, now=utcnow(), full=True,
+        )
+    return None
+
+
+@router.callback_query(ExcelCb.filter())
+async def on_report_excel(
+    call: CallbackQuery, callback_data: ExcelCb, db: Database, config: Config, bot: Bot
+) -> None:
+    if call.message is None or call.message.chat.type != "private":
+        await call.answer()
+        return
+    # Rights are checked again on every press, as for the text report.
+    denial = await _report_denial(db, config, call.from_user)
+    if denial is not None:
+        await call.answer(denial, show_alert=True)
+        return
+    report = await _excel_report(db, config, callback_data)
+    if report is None:
+        await call.answer()
+        return
+    await call.answer(texts.REPORT_MAKING)
+    data = await asyncio.to_thread(build_workbook, report)
+    name = file_name(report, ZoneInfo(config.timezone))
+    log.info("Excel report %s made for %s", name, call.from_user.id)
+    await bot.send_document(
+        call.message.chat.id,
+        BufferedInputFile(data, filename=name),
+        caption=texts.REPORT_EXCEL_CAPTION.format(title=report.title, period=report.period),
+    )

@@ -59,6 +59,13 @@ class ReportCb(CallbackData, prefix="rep"):
     prev: int  # 0 = current period so far, 1 = the previous whole period
 
 
+class ExcelCb(CallbackData, prefix="rx"):
+    period: str  # "w" / "m" / "h" / "y" as in ReportCb, or "d" for a date range
+    prev: int = 0  # as in ReportCb; 0 for a date range
+    a: str = ""  # date range only: first day, YYYYMMDD (local)
+    b: str = ""  # date range only: last day, YYYYMMDD (local, inclusive)
+
+
 class MasulCb(CallbackData, prefix="ms"):
     code: str  # region code, or "x" to cancel
     uid: int  # Telegram id of the person being made responsible
@@ -269,6 +276,12 @@ def confirm_remove_kb(uid: int) -> InlineKeyboardMarkup:
 
 
 # --- period reports (private chat) ---------------------------------------------------
+def excel_kb(data: "ExcelCb") -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text=texts.BTN_EXCEL, callback_data=data)
+    return kb.as_markup()
+
+
 def report_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for (period, prev), label in texts.REPORT_PERIOD_BUTTONS.items():
