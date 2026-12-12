@@ -2,10 +2,13 @@
 
 The workbook holds only counts and the names of responsible persons, never the
 citizens' data. Sheets:
-- Umumiy:    republic total, statuses, deadline colours and a pie chart;
-- Viloyatlar: every region (zeros too) with its share, colours and a bar chart;
-- Tumanlar:  every district with appeals, its share in the region and the republic;
-- Reyting:   the responsible-person rating with colour counts and the score.
+- Umumiy:    republic total, statuses, outcomes, the republic score and a pie chart;
+- Viloyatlar: regions ranked by the closure score, with outcomes and shares (zeros too)
+              and a bar chart of the scores;
+- Tumanlar:  every district with appeals, ranked across the republic by score, with
+              outcomes and its share in the region and the republic;
+- Reyting:   the responsible-person rating with outcome counts and the score.
+Outcomes and the score are explained in bot.services.report.
 
 Text that comes from people (names) is always written as a plain string, so a name
 that starts with "=" cannot become a formula when the file is opened.
@@ -32,8 +35,8 @@ from bot.services.report import (
     RED,
     YELLOW,
     Report,
+    Tally,
     _region_order,
-    _total,
 )
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -97,6 +100,20 @@ def _ratio(count: int, total: int) -> float:
     return count / total if total else 0.0
 
 
+OUTCOME_LABELS = {
+    GREEN: "Muddatida yopilgan",
+    YELLOW: "Kechikib yopilgan",
+    RED: "Muddati o'tgan, yopilmagan",
+    OPEN: "Muddati bor (ishlanmoqda)",
+}
+SCORE_NOTE = (
+    "Ball (0–100): muddatida yopilsa 50–100, qancha erta yopilsa shuncha yuqori (darhol "
+    "≈100, oxirgi kuni 50); kechikib yopilsa 40, har keyingi kechikkan kun uchun −5, "
+    "kamida 10; muddati o'tib yopilmagan bo'lsa 0. Muddati bor murojaatlar baholanmaydi. "
+    "Ball — baholangan murojaatlar o'rtachasi."
+)
+
+
 def _colour_cells(c: Counter) -> list:
     return [
         (c[GREEN], {"fill": FILLS[GREEN]}),
@@ -107,14 +124,19 @@ def _colour_cells(c: Counter) -> list:
     ]
 
 
-def _colour_headers(grace: int) -> list[str]:
-    return [
-        "Muddatida",
-        f"Kechikkan (≤{grace} kun)",
-        f"Kechikkan (>{grace} kun)",
-        "Muddati tugamagan",
-        "Uzaytirilgan",
-    ]
+def _colour_headers() -> list[str]:
+    return [OUTCOME_LABELS[k] for k in (GREEN, YELLOW, RED, OPEN)] + ["Uzaytirilgan"]
+
+
+def _score_fill(score: int) -> PatternFill:
+    return FILLS[GREEN] if score >= 80 else FILLS[YELLOW] if score >= 50 else FILLS[RED]
+
+
+def _score_cell(tally: Tally):
+    """The score as a whole number with a traffic-light fill; "—" when not scored."""
+    if tally.score is None:
+        return "—"
+    return (tally.score, {"fill": _score_fill(tally.score), "bold": True})
 
 
 def _heading(ws: Worksheet, report: Report, sheet_title: str) -> int:
@@ -139,11 +161,12 @@ def _summary(ws: Worksheet, report: Report) -> None:
         ["Hal qilindi", s["resolved"]],
         ["Rad etildi", s["rejected"]],
         ["Ko'rib chiqilmoqda", open_count],
+        ["Respublika balli (0–100)", _score_cell(report.republic)],
     ]
     row = _table(ws, row, ["Ko'rsatkich", "Soni"], rows, widths=[44, 14])
     row += 1
     colour_start = row + 1
-    headers = _colour_headers(report.grace_days)
+    headers = _colour_headers()
     rows = [
         [headers[0], (c[GREEN], {"fill": FILLS[GREEN]})],
         [headers[1], (c[YELLOW], {"fill": FILLS[YELLOW]})],
@@ -159,13 +182,14 @@ def _summary(ws: Worksheet, report: Report) -> None:
         f"ruxsat bersa, {report.extended_days} kungacha uzaytiriladi; yangi muddatgacha "
         "yopilgani muddatida hisoblanadi.",
         "Uzaytirilganlar ranglar ichida ham hisoblangan, alohida soni qo'shimcha ko'rsatilgan.",
+        SCORE_NOTE,
     ]
     for note in notes:
         _put(ws, row, 1, note).alignment = Alignment(wrap_text=True)
         ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=2)
         ws.row_dimensions[row].height = 45
         row += 1
-    if _total(c):
+    if report.republic.total:
         pie = PieChart()
         pie.title = "Muddat bo'yicha"
         pie.add_data(Reference(ws, min_col=2, min_row=colour_start, max_row=colour_start + 3))
@@ -182,101 +206,103 @@ def _summary(ws: Worksheet, report: Report) -> None:
         ws.add_chart(pie, "D5")
 
 
-def _region_names(report: Report) -> list[str]:
-    known = [name for name, _ in REGIONS.values()]
-    extra = [r for r in report.by_district if r not in known]  # regions renamed later
-    return sorted(
-        known + extra,
-        key=lambda r: (-sum(report.by_district.get(r, Counter()).values()), _region_order(r)),
-    )
-
-
 def _regions(ws: Worksheet, report: Report) -> None:
     row = _heading(ws, report, "Viloyatlar")
     first = row + 1
     rows = []
-    for i, region in enumerate(_region_names(report), 1):
-        count = sum(report.by_district.get(region, Counter()).values())
-        colours = report.region_colours.get(region, Counter())
+    ranked = report.ranked_regions()
+    for place, region in enumerate(ranked, 1):
+        tally = report.regions[region]
         rows.append(
-            [i, region, count, (_ratio(count, report.total), {"fmt": PERCENT})]
-            + _colour_cells(colours)
+            [place, region, tally.total, (_ratio(tally.total, report.total), {"fmt": PERCENT})]
+            + _colour_cells(tally.counts) + [_score_cell(tally)]
         )
+    known = [name for name, _ in REGIONS.values()]
+    for region in sorted((r for r in known if r not in report.regions), key=_region_order):
+        rows.append(["—", region, 0, (0.0, {"fmt": PERCENT})] + _colour_cells(Counter()) + ["—"])
     rows.append(
         ["", ("Respublika bo'yicha", {"bold": True}), (report.total, {"bold": True}),
          (1.0 if report.total else 0.0, {"fmt": PERCENT, "bold": True})]
-        + _colour_cells(report.colours)
+        + _colour_cells(report.republic.counts) + [_score_cell(report.republic)]
     )
-    headers = ["№", "Viloyat", "Murojaatlar", "Ulushi"] + _colour_headers(report.grace_days)
-    _table(ws, row, headers, rows, widths=[5, 34, 13, 10, 12, 15, 15, 15, 13])
+    headers = ["O'rin", "Viloyat", "Murojaatlar", "Ulushi"] + _colour_headers() + ["Ball"]
+    _table(ws, row, headers, rows, widths=[7, 34, 13, 10, 13, 13, 15, 15, 13, 9])
     ws.freeze_panes = ws.cell(row=first, column=3)
-    if report.total:
-        last = first + len(rows) - 2  # without the total row
+    _put(ws, first + len(rows) + 1, 1, SCORE_NOTE).alignment = Alignment(
+        wrap_text=True, vertical="top"
+    )
+    ws.merge_cells(start_row=first + len(rows) + 1, start_column=1,
+                   end_row=first + len(rows) + 1, end_column=10)
+    ws.row_dimensions[first + len(rows) + 1].height = 48
+    scored = [r for r in ranked if report.regions[r].score is not None]
+    if scored:
+        last = first + len(scored) - 1  # scored regions come first
+        score_col = len(headers)
         chart = BarChart()
         chart.type = "bar"
-        chart.title = "Viloyatlar kesimida murojaatlar"
+        chart.title = "Viloyatlar balli (0–100)"
         chart.legend = None
-        chart.add_data(Reference(ws, min_col=3, min_row=row, max_row=last), titles_from_data=True)
+        chart.add_data(
+            Reference(ws, min_col=score_col, min_row=row, max_row=last), titles_from_data=True
+        )
         chart.set_categories(Reference(ws, min_col=2, min_row=first, max_row=last))
         chart.series[0].graphicalProperties.solidFill = "1F4E78"
         chart.y_axis.majorGridlines = None
         chart.y_axis.number_format = "0"
+        chart.y_axis.scaling.min = 0
+        chart.y_axis.scaling.max = 100
         chart.x_axis.tickLblSkip = 1  # a name for every region
         chart.x_axis.delete = False
         chart.y_axis.delete = False
-        chart.x_axis.scaling.orientation = "maxMin"  # biggest region on top
-        chart.height, chart.width = 14, 18
-        ws.add_chart(chart, f"B{first + len(rows) + 2}")
+        chart.x_axis.scaling.orientation = "maxMin"  # best region on top
+        chart.height, chart.width = min(14, 3 + 0.9 * len(scored)), 18  # cm, fits the bars
+        ws.add_chart(chart, f"B{first + len(rows) + 3}")
 
 
 def _districts(ws: Worksheet, report: Report) -> None:
     row = _heading(ws, report, "Tumanlar")
     rows = []
-    for region in _region_names(report):
-        districts = report.by_district.get(region)
-        if not districts:
-            continue
-        in_region = sum(districts.values())
-        for district, n in sorted(districts.items(), key=lambda kv: (-kv[1], kv[0])):
-            rows.append([
-                region, district, n,
-                (_ratio(n, in_region), {"fmt": PERCENT}),
-                (_ratio(n, report.total), {"fmt": PERCENT}),
-            ])
+    for place, (region, district) in enumerate(report.ranked_districts(), 1):
+        tally = report.districts[(region, district)]
+        in_region = report.regions[region].total
+        rows.append(
+            [place, region, district, tally.total,
+             (_ratio(tally.total, in_region), {"fmt": PERCENT}),
+             (_ratio(tally.total, report.total), {"fmt": PERCENT})]
+            + _colour_cells(tally.counts) + [_score_cell(tally)]
+        )
     if not rows:
         _put(ws, row, 1, "Bu davrda murojaat kelmagan")
         return
-    headers = ["Viloyat", "Tuman / shahar", "Murojaatlar", "Viloyatdagi ulushi", "Respublikadagi ulushi"]
-    _table(ws, row, headers, rows, widths=[30, 30, 13, 14, 16])
-    ws.auto_filter.ref = f"A{row}:E{row + len(rows)}"
-    ws.freeze_panes = ws.cell(row=row + 1, column=1)
+    headers = (
+        ["O'rin", "Viloyat", "Tuman / shahar", "Murojaatlar", "Viloyatdagi ulushi",
+         "Respublikadagi ulushi"] + _colour_headers() + ["Ball"]
+    )
+    _table(ws, row, headers, rows, widths=[7, 28, 28, 13, 12, 14, 13, 13, 15, 15, 13, 9])
+    ws.auto_filter.ref = f"A{row}:{get_column_letter(len(headers))}{row + len(rows)}"
+    ws.freeze_panes = ws.cell(row=row + 1, column=4)
 
 
 def _rating(ws: Worksheet, report: Report) -> None:
     row = _heading(ws, report, "Reyting")
-    _put(ws, 4, 1, f"Reyting davri: {report.rating_period}; natija = muddatida yopilganlar ulushi")
-    headers = (
-        ["O'rin", "Mas'ul", "Viloyat"] + _colour_headers(report.grace_days)
-        + ["Baholangan", "Natija"]
-    )
+    _put(ws, 4, 1, f"Reyting davri: {report.rating_period}; ball 0–100 (izoh Umumiy varag'ida)")
+    headers = ["O'rin", "Mas'ul", "Viloyat"] + _colour_headers() + ["Baholangan", "Ball"]
     rows = []
     for place, s in enumerate(report.scores, 1):
-        percent = s.percent or 0
-        fill = FILLS[GREEN] if percent >= 80 else FILLS[YELLOW] if percent >= 50 else FILLS[RED]
         rows.append(
-            [place, s.name, s.region] + _colour_cells(s.counts)
-            + [s.rated, (percent / 100, {"fmt": "0%", "fill": fill, "bold": True})]
+            [place, s.name, s.region] + _colour_cells(s.counts) + [s.rated, _score_cell(s.tally)]
         )
     for s in report.not_rated:
         rows.append(["—", s.name, s.region] + _colour_cells(s.counts) + [0, "baholanmagan"])
     for s in report.unassigned:
         rows.append(
-            ["—", "Mas'ul belgilanmagan", s.region] + _colour_cells(s.counts) + [s.rated, "—"]
+            ["—", "Mas'ul belgilanmagan", s.region] + _colour_cells(s.counts)
+            + [s.rated, _score_cell(s.tally)]
         )
     if not rows:
         _put(ws, row, 1, "Mas'ullar belgilanmagan")
         return
-    _table(ws, row, headers, rows, widths=[7, 30, 28, 12, 15, 15, 15, 13, 12, 10])
+    _table(ws, row, headers, rows, widths=[7, 30, 28, 13, 13, 15, 15, 13, 12, 9])
     ws.freeze_panes = ws.cell(row=row + 1, column=3)
 
 

@@ -1,20 +1,29 @@
-"""Weekly statistics and the responsible-person rating.
+"""Statistics, the closure score and the ratings (responsible persons, regions, districts).
 
-Deadline colours (per appeal, as of the moment the report is made):
-- green:  closed (resolved or rejected) on or before the deadline;
-- yellow: closed, or still open, at most DEADLINE_GRACE_DAYS past the deadline;
-- red:    closed, or still open, more than DEADLINE_GRACE_DAYS past the deadline;
-- open:   still open and the deadline has not passed yet ("in progress", not rated).
+Outcome of one appeal (as of the moment the report is made):
+- green:  closed (resolved or rejected) on or before its deadline;
+- yellow: closed after its deadline;
+- red:    still open and its deadline has passed (not done);
+- open:   still open and its deadline has not passed yet (in progress, not scored).
 The deadline is DEADLINE_DAYS after the appeal was received (to the minute), or the
 extended deadline when an operator extended it (extra checking allowed by law, up to
-EXTENDED_DEADLINE_DAYS after receipt). An extended appeal closed by its extended deadline
-is green; extended appeals are also counted separately (↗️).
+EXTENDED_DEADLINE_DAYS after receipt). Extended appeals are also counted separately (↗️).
+
+Closure score of one appeal, 0-100 (see `appeal_points`):
+- closed on time: 50 + 50 x (time left to the deadline / whole deadline), so closing at
+  once gives about 100 and closing on the last minute gives 50;
+- closed late: 40, minus 5 for every started day late, at least 10;
+- open and overdue: 0;
+- open within the deadline: not scored.
+A person's, district's, region's or the republic's score is the average over its scored
+appeals. Ratings are sorted by score, then by fewer overdue open appeals.
 
 Period reports (week / month / half-year / year, current or previous) add the republic
 total, status counts and every region with its share; see `period_bounds`.
 """
 import asyncio
 import logging
+import math
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
@@ -31,9 +40,15 @@ from bot.regions import REGIONS, region_code
 log = logging.getLogger(__name__)
 
 GREEN, YELLOW, RED, OPEN = "green", "yellow", "red", "open"
-EXTENDED = "extended"  # counted next to the colours, not instead of them
+OUTCOMES = (GREEN, YELLOW, RED, OPEN)
+EXTENDED = "extended"  # counted next to the outcomes, not instead of them
 BAR_CELLS = 10
 BAR_SQUARES = {GREEN: "🟩", YELLOW: "🟨", RED: "🟥", OPEN: "⬜"}
+# Closure score (see the module docstring).
+ON_TIME_MIN = 50  # closed exactly at the deadline
+LATE_START = 40  # closed up to one day late
+LATE_STEP = 5  # minus this for every further started day late
+LATE_MIN = 10
 MESSAGE_LIMIT = 4096
 # Key in bot_settings: local date of the last weekly report that was handled.
 WEEKLY_KEY = "weekly_report_last"
@@ -42,24 +57,76 @@ CATCH_UP = timedelta(hours=12)
 CHECK_INTERVAL_SEC = 60
 
 
+def _due(created_at: datetime, deadline_days: int, due_at: datetime | None) -> datetime:
+    return due_at or created_at + timedelta(days=deadline_days)
+
+
 def deadline_colour(
     created_at: datetime,
     closed_at: datetime | None,
     now: datetime,
     deadline_days: int,
-    grace_days: int,
     due_at: datetime | None = None,
 ) -> str:
-    """Colour of one appeal. `due_at` is the extended deadline, if any."""
-    due = due_at or created_at + timedelta(days=deadline_days)
-    if closed_at is None and now <= due:
-        return OPEN
-    late = (closed_at or now) - due
-    if late <= timedelta(0):
-        return GREEN
-    if late <= timedelta(days=grace_days):
-        return YELLOW
-    return RED
+    """Outcome of one appeal. `due_at` is the extended deadline, if any."""
+    due = _due(created_at, deadline_days, due_at)
+    if closed_at is None:
+        return OPEN if now <= due else RED
+    return GREEN if closed_at <= due else YELLOW
+
+
+def appeal_points(
+    created_at: datetime,
+    closed_at: datetime | None,
+    now: datetime,
+    deadline_days: int,
+    due_at: datetime | None = None,
+) -> float | None:
+    """Closure score of one appeal, 0-100; None while it is open within the deadline."""
+    due = _due(created_at, deadline_days, due_at)
+    if closed_at is None:
+        return None if now <= due else 0.0
+    if closed_at <= due:
+        whole = (due - created_at).total_seconds()
+        left = max((due - closed_at).total_seconds(), 0.0)
+        return ON_TIME_MIN + (100 - ON_TIME_MIN) * min(left / whole, 1.0) if whole > 0 else 100.0
+    days_late = math.ceil((closed_at - due).total_seconds() / 86400)
+    return float(max(LATE_MIN, LATE_START - LATE_STEP * (days_late - 1)))
+
+
+@dataclass
+class Tally:
+    """Outcome counts and the closure score of a group of appeals."""
+    counts: Counter = field(default_factory=Counter)
+    points: float = 0.0
+    scored: int = 0
+
+    def add(self, outcome: str, points: float | None, extended: bool) -> None:
+        self.counts[outcome] += 1
+        if extended:
+            self.counts[EXTENDED] += 1
+        if points is not None:
+            self.points += points
+            self.scored += 1
+
+    @property
+    def total(self) -> int:
+        return _total(self.counts)
+
+    @property
+    def score(self) -> int | None:
+        """Average closure score, 0-100; None when nothing is scored yet."""
+        if not self.scored:
+            return None
+        return int(self.points / self.scored + 0.5)
+
+
+def rank_key(tally: Tally, name: str = "") -> tuple:
+    """Best first: higher score, fewer overdue open, more appeals; unscored last."""
+    return (
+        tally.score is None, -(tally.score or 0), tally.counts[RED], -tally.total,
+        _region_order(name), name,
+    )
 
 
 @dataclass
@@ -67,18 +134,19 @@ class Score:
     region: str
     user_id: int | None
     name: str
-    counts: Counter = field(default_factory=Counter)
+    tally: Tally = field(default_factory=Tally)
+
+    @property
+    def counts(self) -> Counter:
+        return self.tally.counts
 
     @property
     def rated(self) -> int:
-        return self.counts[GREEN] + self.counts[YELLOW] + self.counts[RED]
+        return self.tally.scored
 
     @property
-    def percent(self) -> int | None:
-        """Share of green among rated appeals, in whole percent."""
-        if not self.rated:
-            return None
-        return round(100 * self.counts[GREEN] / self.rated)
+    def score(self) -> int | None:
+        return self.tally.score
 
 
 @dataclass
@@ -88,21 +156,34 @@ class Report:
     rating_period: str
     total: int
     by_district: dict[str, Counter]  # region -> district -> count
-    scores: list[Score]  # people with rated appeals, best first
-    not_rated: list[Score]  # responsible people with nothing rated yet
+    scores: list[Score]  # people with scored appeals, best first
+    not_rated: list[Score]  # responsible people with nothing scored yet
     unassigned: list[Score]  # appeals of regions with nobody assigned
     made_at: str
     deadline_days: int
-    grace_days: int
     extended_days: int = 30
-    # Period reports only: every region (zeros too) with its share, statuses, colours.
+    # Period reports only: every region (zeros too) with its share, and status counts.
     full: bool = False
     statuses: Counter = field(default_factory=Counter)
-    colours: Counter = field(default_factory=Counter)
-    region_colours: dict[str, Counter] = field(default_factory=dict)  # region -> colours
+    # Outcomes and scores of the appeals received in the period.
+    republic: Tally = field(default_factory=Tally)
+    regions: dict[str, Tally] = field(default_factory=dict)
+    districts: dict[tuple[str, str], Tally] = field(default_factory=dict)
     # Bounds of the report period in UTC (used for the Excel file name).
     start: datetime | None = None
     end: datetime | None = None
+
+    @property
+    def colours(self) -> Counter:
+        return self.republic.counts
+
+    def ranked_regions(self) -> list[str]:
+        """Regions with appeals in the period, best first."""
+        return sorted(self.regions, key=lambda r: rank_key(self.regions[r], r))
+
+    def ranked_districts(self, region: str | None = None) -> list[tuple[str, str]]:
+        keys = [k for k in self.districts if region is None or k[0] == region]
+        return sorted(keys, key=lambda k: rank_key(self.districts[k], k[0]) + (k[1],))
 
 
 def _fmt(moment: datetime, tz: ZoneInfo, with_time: bool) -> str:
@@ -133,26 +214,23 @@ async def build_report(
     tz = ZoneInfo(config.timezone)
     now = now or utcnow()
 
-    def colour_of(row: AppealRow) -> str:
-        return deadline_colour(
-            row.created_at, row.closed_at, now, config.deadline_days,
-            config.deadline_grace_days, row.due_at,
-        )
+    def judge(row: AppealRow) -> tuple[str, float | None, bool]:
+        args = (row.created_at, row.closed_at, now, config.deadline_days, row.due_at)
+        return deadline_colour(*args), appeal_points(*args), row.due_at is not None
 
     by_district: dict[str, Counter] = defaultdict(Counter)
     statuses: Counter = Counter()
-    colours: Counter = Counter()
-    region_colours: dict[str, Counter] = defaultdict(Counter)
+    republic = Tally()
+    regions: dict[str, Tally] = defaultdict(Tally)
+    districts: dict[tuple[str, str], Tally] = defaultdict(Tally)
     rows = await db.appeals_between(start, end)
     for row in rows:
         by_district[row.region][row.district] += 1
         statuses[row.status] += 1
-        colour = colour_of(row)
-        colours[colour] += 1
-        region_colours[row.region][colour] += 1
-        if row.due_at is not None:
-            colours[EXTENDED] += 1
-            region_colours[row.region][EXTENDED] += 1
+        verdict = judge(row)
+        republic.add(*verdict)
+        regions[row.region].add(*verdict)
+        districts[(row.region, row.district)].add(*verdict)
 
     responsibles = await db.list_responsibles()
     names = await db.staff_names()
@@ -167,19 +245,13 @@ async def build_report(
 
     rated_rows: list[AppealRow] = await db.appeals_between(rating_start, rating_end)
     for row in rated_rows:
-        score = score_for(row.region, row.assigned_to)
-        score.counts[colour_of(row)] += 1
-        if row.due_at is not None:
-            score.counts[EXTENDED] += 1
+        score_for(row.region, row.assigned_to).tally.add(*judge(row))
     # Every current responsible person is listed, even with no appeals.
     for code, resp in responsibles.items():
         score_for(REGIONS[code][0], resp.user_id)
 
     people = [s for s in scores.values() if s.user_id is not None]
-    rated = sorted(
-        (s for s in people if s.rated),
-        key=lambda s: (-(s.percent or 0), s.counts[RED], -s.rated, s.region),
-    )
+    rated = sorted((s for s in people if s.rated), key=lambda s: rank_key(s.tally, s.region))
     not_rated = sorted((s for s in people if not s.rated), key=lambda s: s.region)
     unassigned = sorted(
         (s for s in scores.values() if s.user_id is None),
@@ -196,19 +268,19 @@ async def build_report(
         unassigned=unassigned,
         made_at=_fmt(now, tz, True),
         deadline_days=config.deadline_days,
-        grace_days=config.deadline_grace_days,
         extended_days=config.extended_deadline_days,
         full=full,
         statuses=statuses,
-        colours=colours,
-        region_colours=dict(region_colours),
+        republic=republic,
+        regions=dict(regions),
+        districts=dict(districts),
         start=start,
         end=end,
     )
 
 
 def _total(c: Counter) -> int:
-    """Appeals in a colour counter (the extended count is on top, not a colour)."""
+    """Appeals in an outcome counter (the extended count is on top, not an outcome)."""
     return c[GREEN] + c[YELLOW] + c[RED] + c[OPEN]
 
 
@@ -226,12 +298,16 @@ def _counts(c: Counter) -> str:
     return text
 
 
-def colour_bar(c: Counter, cells: int = BAR_CELLS) -> str:
-    """A row of coloured squares in proportion to the colours (largest remainder).
+def _score(tally: Tally) -> str:
+    return "—" if tally.score is None else str(tally.score)
 
-    Every colour that has at least one appeal gets at least one square.
+
+def colour_bar(c: Counter, cells: int = BAR_CELLS) -> str:
+    """A row of coloured squares in proportion to the outcomes (largest remainder).
+
+    Every outcome that has at least one appeal gets at least one square.
     """
-    order = [GREEN, YELLOW, RED, OPEN]
+    order = list(OUTCOMES)
     total = _total(c)
     if not total:
         return ""
@@ -255,27 +331,37 @@ def _share(count: int, total: int) -> str:
     return f"{value:.1f}".rstrip("0").rstrip(".") if value < 10 else str(round(value))
 
 
-def _all_regions_lines(report: Report) -> list[str]:
-    lines = ["", texts.REPORT_BY_REGION_ALL]
-    known = [name for name, _ in REGIONS.values()]
-    extra = [r for r in report.by_district if r not in known]  # regions renamed later
-    names = sorted(
-        known + extra,
-        key=lambda r: (-sum(report.by_district.get(r, Counter()).values()), _region_order(r)),
-    )
-    for region in names:
-        districts = report.by_district.get(region, Counter())
-        count = sum(districts.values())
-        if not count:
-            lines.append(texts.REPORT_REGION_EMPTY.format(region=escape(region)))
-            continue
-        lines.append(
-            texts.REPORT_REGION_SHARE.format(
-                region=escape(region), count=count, share=_share(count, report.total)
-            )
+def _regions_lines(report: Report) -> list[str]:
+    """Regions and districts ranked by score, with their outcomes (who did the work)."""
+    lines = ["", texts.REPORT_BY_REGION_RATING]
+    for place, region in enumerate(report.ranked_regions(), 1):
+        tally = report.regions[region]
+        share = (
+            texts.REPORT_REGION_SHARE_PART.format(share=_share(tally.total, report.total))
+            if report.full else ""
         )
-        for district, n in sorted(districts.items(), key=lambda kv: (-kv[1], kv[0])):
-            lines.append(texts.REPORT_DISTRICT_LINE.format(district=escape(district), count=n))
+        lines.append(texts.REPORT_REGION_RANK.format(
+            place=place, region=escape(region), count=tally.total, share=share,
+            score=_score(tally),
+        ))
+        lines.append(texts.REPORT_UNIT_COUNTS.format(counts=_counts(tally.counts)))
+        for key in report.ranked_districts(region):
+            d = report.districts[key]
+            lines.append(texts.REPORT_DISTRICT_RANK.format(
+                district=escape(key[1]), count=d.total, score=_score(d),
+                counts=_counts(d.counts),
+            ))
+    if report.full:
+        known = [name for name, _ in REGIONS.values()]
+        for region in sorted((r for r in known if r not in report.regions), key=_region_order):
+            lines.append(texts.REPORT_REGION_EMPTY.format(region=escape(region)))
+    overdue = [(key, d.counts[RED]) for key, d in report.districts.items() if d.counts[RED]]
+    if overdue:
+        lines += ["", texts.REPORT_OVERDUE_TITLE]
+        for (region, district), n in sorted(overdue, key=lambda kv: (-kv[1], kv[0])):
+            lines.append(texts.REPORT_OVERDUE_LINE.format(
+                region=escape(region), district=escape(district), count=n,
+            ))
     return lines
 
 
@@ -293,29 +379,16 @@ def render_report(report: Report) -> str:
                 resolved=report.statuses["resolved"], rejected=report.statuses["rejected"],
                 open=open_count,
             ),
-            texts.REPORT_DEADLINE_LINE.format(counts=_counts(report.colours)),
+            texts.REPORT_DEADLINE_LINE.format(
+                counts=_counts(report.republic.counts), score=_score(report.republic)
+            ),
         ]
         if report.total:
             lines.append(texts.REPORT_PERSON_BAR.format(bar=colour_bar(report.colours)).strip())
-        lines += _all_regions_lines(report)
     else:
         lines.append(texts.REPORT_TOTAL.format(total=report.total))
-    if report.total and not report.full:
-        lines += ["", texts.REPORT_BY_REGION]
-        regions = sorted(
-            report.by_district.items(),
-            key=lambda kv: (-sum(kv[1].values()), _region_order(kv[0])),
-        )
-        for region, districts in regions:
-            lines.append(
-                texts.REPORT_REGION_LINE.format(
-                    region=escape(region), count=sum(districts.values())
-                )
-            )
-            for district, count in sorted(districts.items(), key=lambda kv: (-kv[1], kv[0])):
-                lines.append(
-                    texts.REPORT_DISTRICT_LINE.format(district=escape(district), count=count)
-                )
+    if report.total or report.full:
+        lines += _regions_lines(report)
 
     lines += [
         "",
@@ -324,9 +397,9 @@ def render_report(report: Report) -> str:
             period=report.rating_period,
             made_at=report.made_at,
             days=report.deadline_days,
-            grace=report.grace_days,
         ),
-        texts.REPORT_LEGEND.format(grace=report.grace_days, extended=report.extended_days),
+        texts.REPORT_LEGEND.format(extended=report.extended_days),
+        texts.REPORT_SCORE_NOTE,
     ]
     if not report.scores and not report.not_rated:
         lines.append(texts.REPORT_NO_RESPONSIBLES)
@@ -337,7 +410,7 @@ def render_report(report: Report) -> str:
             )
         )
         lines.append(texts.REPORT_PERSON_BAR.format(bar=colour_bar(s.counts)))
-        lines.append(texts.REPORT_PERSON_SCORE.format(counts=_counts(s.counts), percent=s.percent))
+        lines.append(texts.REPORT_PERSON_SCORE.format(counts=_counts(s.counts), score=s.score))
     if report.not_rated:
         lines += ["", texts.REPORT_NOT_RATED]
         for s in report.not_rated:

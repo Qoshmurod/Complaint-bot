@@ -252,14 +252,26 @@ The deadline is `DEADLINE_DAYS` (default **15**) days after the appeal was recei
 An appeal is closed when its status becomes *Hal qilindi* or *Rad etildi*
 (`appeals.closed_at`; reopening clears it).
 
-| Colour | Meaning |
+| Mark | Meaning |
 |---|---|
-| 🟢 | closed on or before the deadline |
-| 🟡 | closed, or still open, up to `DEADLINE_GRACE_DAYS` (default 3) days past the deadline |
-| 🔴 | closed, or still open, more than `DEADLINE_GRACE_DAYS` days past the deadline |
-| ⏳ | still open and within the deadline: in progress, not counted against anyone |
+| 🟢 | done on time: closed on or before the deadline |
+| 🟡 | done late: closed after the deadline |
+| 🔴 | not done: still open and the deadline has passed |
+| ⏳ | in progress: still open and within the deadline, not scored yet |
 
-Score = share of 🟢 among 🟢+🟡+🔴. The rating is sorted by score, then fewer 🔴.
+**Closure score (0–100).** The earlier an appeal is closed before its deadline, the
+higher its score:
+
+| Appeal | Points |
+|---|---|
+| closed on time | 50 + 50 × (time left to the deadline ÷ the whole deadline): closed at once ≈ 100, halfway 75, on the last day 50 |
+| closed late | 40 on the first day late, 5 less for each further day, never below 10 |
+| open, deadline passed | 0 |
+| open, within the deadline | not scored |
+
+A republic, region, district or person's score is the average over its scored appeals,
+rounded to a whole number ("—" when none is scored yet). Regions, districts and persons
+are ranked by score, then fewer 🔴, then more appeals.
 Each person also gets a bar of ten coloured squares (🟩🟨🟥⬜) in proportion to their
 appeals, so the picture is visible at a glance.
 
@@ -272,8 +284,8 @@ appeal and confirms *✅ DD.MM.YYYY gacha uzaytirish*. The deadline becomes
 
 - once per appeal, only while it is open, and only **before** the usual 15-day deadline
   passes (a missed deadline cannot be hidden afterwards);
-- an extended appeal is coloured against its new deadline: closed by then is 🟢, the
-  🟡/🔴 grace days count from the new date;
+- an extended appeal is judged against its new deadline: closed by then is 🟢 and its
+  score uses the whole 30 days; closed later is 🟡, still open after it is 🔴;
 - extended appeals are also counted separately (↗️) in the report.
 
 Write the reason for the extension as a `#note` reply under the appeal.
@@ -284,7 +296,9 @@ Every Monday at `WEEKLY_REPORT_TIME` (default 09:00, in `TIMEZONE`) the bot post
 control group:
 
 - the number of appeals received in the past week (Monday–Sunday, local time);
-- the same by region and by district (busiest first);
+- regions ranked by closure score, each with 🟢/🟡/🔴/⏳ counts and its districts
+  (score and counts for each);
+- a list of districts with overdue, not-done appeals (🔴), most first;
 - the responsible-person rating with 🟢/🟡/🔴/⏳ counts and score. The rating covers
   appeals received in the last `RATING_DAYS` (default 90) days, with colours as of the
   moment the report is made; persons with nothing rated yet and appeals with no
@@ -309,8 +323,10 @@ yarim yil* (January–June, July–December), *Bu yil / O'tgan yil*. "Bu" is the
 period up to now, "O'tgan" the previous whole one, in local time. `/hisobot 01.01.2026
 31.12.2026` gives any other period (up to 366 days). The report shows:
 
-- the republic total, with resolved / rejected / still open counts and the deadline colours;
-- every region (zeros too) with its count and share, and its districts;
+- the republic total, with resolved / rejected / still open counts, 🟢/🟡/🔴/⏳ and its score;
+- every region ranked by score (regions with no appeals at the end) with count, share,
+  🟢/🟡/🔴/⏳ and its districts with the same;
+- the districts with overdue, not-done appeals;
 - the responsible-person rating for appeals received in that period.
 
 Under every private report there is a **📥 Excel faylini olish** button. It makes the
@@ -319,10 +335,10 @@ with four sheets:
 
 | Sheet | Contents |
 |---|---|
-| Umumiy | republic total, resolved / rejected / still open, deadline colours, extended count, pie chart |
-| Viloyatlar | every region (zeros too): count, share, green / yellow / red / in progress / extended, bar chart |
-| Tumanlar | every district with appeals: count, share in its region and in the republic (filter on) |
-| Reyting | responsible persons: place, colours, rated appeals, score; also people and regions with nothing rated |
+| Umumiy | republic total, resolved / rejected / still open, 🟢/🟡/🔴/⏳, extended count, republic score, how the score works, pie chart |
+| Viloyatlar | every region ranked by score (zeros at the end): place, count, share, on time / late / overdue / in progress / extended, score, bar chart of scores |
+| Tumanlar | every district with appeals ranked across the republic: place, count, shares, outcomes, score (filter on) |
+| Reyting | responsible persons: place, outcomes, scored appeals, score; also people and regions with nothing scored |
 
 The file holds counts and the names of responsible persons only, never citizens' data.
 Names are written as plain text, so a name starting with `=` cannot run as a formula.
@@ -380,15 +396,16 @@ appeals and the daily limit are enforced, messages without Reply ask which appea
 old databases migrate, and no operator name or citizen identity crosses sides.
 `tests/test_features.py` covers disk alerts and disk-full handling, local copies with
 SHA-256 (appeal attachments and two-way message files), the "write about this appeal" button, and FSM state stored as JSON (Redis).
-`tests/test_stats.py` covers automatic assignment, the deadline colours at their
-boundaries, the weekly report contents and message splitting, the Monday trigger (sent
+`tests/test_stats.py` covers automatic assignment, the outcomes (🟢/🟡/🔴/⏳) and the
+closure score at their boundaries, the weekly report contents and message splitting, the Monday trigger (sent
 once, retried after a failure, skipped when stale), and the `/masul` and `/hisobot` commands.
 `tests/test_extend_reports.py` covers deadline extension (confirmation, once only, refused
-after the usual deadline or when closed, colours against the new date), the colour bars,
-calendar periods (including the new year), period reports with every region, the report
+after the usual deadline or when closed, outcome and score against the new date), the colour
+bars, calendar periods (including the new year), period reports with regions and districts
+ranked by score, the report
 viewer role, and access to private reports.
-`tests/test_excel_report.py` covers the Excel file (sheets, every region, districts with
-shares, rating, charts, a formula-looking name kept as text, file names), the Excel button
+`tests/test_excel_report.py` covers the Excel file (sheets, every region ranked by score,
+districts ranked across the republic with shares and scores, rating, charts, a formula-looking name kept as text, file names), the Excel button
 under period and date-range reports, a forged over-long range, and access on every press.
 `tests/test_access.py` covers scenarios 1–10 of the Access Control TZ (no-role button and
 reply refused, request → approval, operator vs super admin on `/masul`, non-owner buttons,

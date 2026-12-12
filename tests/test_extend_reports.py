@@ -27,6 +27,7 @@ from bot.services.report import (
     OPEN,
     RED,
     YELLOW,
+    appeal_points,
     build_report,
     colour_bar,
     deadline_colour,
@@ -47,14 +48,18 @@ CONFIG = Config(bot_token="x", admin_group_id=GROUP)
 def test_extended_appeal_closed_by_its_new_deadline_is_green():
     created = t(1)
     due = created + timedelta(days=30)
-    # Without the extension, closing on day 25 is red; with it, green.
-    assert deadline_colour(created, created + timedelta(days=25), t(31), 15, 3) == RED
-    assert deadline_colour(created, created + timedelta(days=25), t(31), 15, 3, due) == GREEN
-    assert deadline_colour(created, due, t(31), 15, 3, due) == GREEN  # exactly on time
-    assert deadline_colour(created, due + timedelta(days=2), t(31), 15, 3, due) == YELLOW
-    assert deadline_colour(created, due + timedelta(days=4), t(31), 15, 3, due) == RED
-    # Still open on day 20: in progress, not late, because the deadline was extended.
-    assert deadline_colour(created, None, created + timedelta(days=20), 15, 3, due) == OPEN
+    # Without the extension, closing on day 25 is late; with it, on time.
+    assert deadline_colour(created, created + timedelta(days=25), t(31), 15) == YELLOW
+    assert deadline_colour(created, created + timedelta(days=25), t(31), 15, due) == GREEN
+    assert deadline_colour(created, due, t(31), 15, due) == GREEN  # exactly on time
+    assert deadline_colour(created, due + timedelta(days=2), t(31), 15, due) == YELLOW
+    # Still open on day 20: in progress, not overdue, because the deadline was extended.
+    assert deadline_colour(created, None, created + timedelta(days=20), 15, due) == OPEN
+    assert deadline_colour(created, None, due + timedelta(seconds=1), 15, due) == RED
+    # Score against the new deadline: day 25 of 30 leaves 5 days -> 50 + 50 * 5/30.
+    assert appeal_points(created, created + timedelta(days=25), t(31), 15, due) == pytest.approx(
+        50 + 50 * 5 / 30
+    )
 
 
 def test_colour_bar_is_proportional_and_shows_every_colour():
@@ -278,12 +283,18 @@ def test_year_report_lists_republic_every_region_and_extensions():
         assert "Yillik hisobot" in text and "01.01.2026" in text
         assert "Respublika bo'yicha:</b> 3 ta" in text
         assert "✅ Hal qilindi: 1 · ❌ Rad etildi: 1 · 🔎 Ko'rib chiqilmoqda: 1" in text
-        assert "<b>Qashqadaryo viloyati</b> — 2 ta (67%)" in text
-        assert "<b>Samarqand viloyati</b> — 1 ta (33%)" in text
-        assert "Xorazm viloyati — 0" in text  # every region, zeros too
-        assert "• Koson tumani — 1" in text and "• Urgut tumani — 1" in text
-        # Ali: the extended appeal counts as green, the open one is in progress.
-        assert "🟢 1 · 🟡 0 · 🔴 0 · ⏳ 1 · ↗️ 1 — <b>100%</b>" in text
+        # Republic: (58.3 + 93.3) / 2 -> 76.
+        assert "🟢 2 · 🟡 0 · 🔴 0 · ⏳ 1 · ↗️ 1 — <b>⭐ 76 ball</b>" in text
+        # Samarqand closed on day 2 (93) and ranks above Qashqadaryo (day 25 of 30: 58).
+        assert "1. <b>Samarqand viloyati</b> — 1 ta (33%) — <b>⭐ 93</b>" in text
+        assert "2. <b>Qashqadaryo viloyati</b> — 2 ta (67%) — <b>⭐ 58</b>" in text
+        assert "–. Xorazm viloyati — 0 (murojaat kelmagan)" in text  # every region, zeros too
+        assert "   • Koson tumani — 1 ta — ⭐ 58 · 🟢 1 · 🟡 0 · 🔴 0 · ⏳ 0 · ↗️ 1" in text
+        assert "   • Qarshi shahri — 1 ta — ⭐ — · 🟢 0 · 🟡 0 · 🔴 0 · ⏳ 1" in text
+        assert "• Urgut tumani — 1 ta" in text
+        assert texts.REPORT_OVERDUE_TITLE not in text  # nothing overdue
+        # Ali: the extended appeal counts as on time, the open one is in progress.
+        assert "🟢 1 · 🟡 0 · 🔴 0 · ⏳ 1 · ↗️ 1 — <b>⭐ 58 ball</b>" in text
         assert "🟩" in text and "⬜" in text
         # Previous year: nothing.
         empty = await period_report_text(db, CONFIG, "y", True, now)

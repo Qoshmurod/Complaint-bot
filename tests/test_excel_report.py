@@ -9,6 +9,7 @@ from openpyxl import load_workbook
 from bot import texts
 from bot.db import Database
 from bot.keyboards import ExcelCb, PanelCb, ReportCb
+from bot.regions import REGIONS
 from bot.services.excel import build_workbook, file_name
 from bot.services.report import period_report
 from tests.test_access import BOSS, OWNER, STRANGER, AccessHarness, private
@@ -35,26 +36,35 @@ def test_workbook_has_regions_districts_and_rating():
         summary = _rows(wb["Umumiy"])
         assert ["Respublika bo'yicha jami murojaatlar", 3] in summary
         assert ["Hal qilindi", 1] in summary and ["Rad etildi", 1] in summary
-        assert ["Muddatida", 2] in summary and ["Uzaytirilgan", 1] in summary
+        assert ["Muddatida yopilgan", 2] in summary and ["Uzaytirilgan", 1] in summary
+        assert ["Respublika balli (0–100)", 76] in summary
         assert wb["Umumiy"]._charts  # pie chart of the deadline colours
 
-        regions = {r[1]: r for r in _rows(wb["Viloyatlar"]) if r and isinstance(r[0], int)}
-        assert len(regions) == 14  # every region, zeros too
+        names = {name for name, _ in REGIONS.values()}
+        region_rows = [r for r in _rows(wb["Viloyatlar"]) if r and r[1] in names]
+        assert len(region_rows) == 14  # every region, zeros too
+        regions = {r[1]: r for r in region_rows}
+        # Ranked by score: Samarqand (93) first, Qashqadaryo (58) second, empty ones after.
+        assert [r[1] for r in region_rows[:2]] == ["Samarqand viloyati", "Qashqadaryo viloyati"]
         qsh = regions["Qashqadaryo viloyati"]
-        assert qsh[2] == 2 and abs(qsh[3] - 2 / 3) < 1e-9
-        assert qsh[4:9] == [1, 0, 0, 1, 1]  # green, yellow, red, in progress, extended
-        assert regions["Xorazm viloyati"][2] == 0
+        assert qsh[0] == 2 and qsh[2] == 2 and abs(qsh[3] - 2 / 3) < 1e-9
+        assert qsh[4:9] == [1, 0, 0, 1, 1]  # on time, late, overdue, in progress, extended
+        assert qsh[9] == 58
+        assert regions["Xorazm viloyati"][0] == "—" and regions["Xorazm viloyati"][2] == 0
         total = [r for r in _rows(wb["Viloyatlar"]) if r and r[1] == "Respublika bo'yicha"][0]
         assert total[2] == 3
         assert wb["Viloyatlar"]._charts
 
-        districts = [r for r in _rows(wb["Tumanlar"]) if r and r[0] and "viloyati" in str(r[0])]
-        assert ["Qashqadaryo viloyati", "Koson tumani", 1, 0.5, 1 / 3] in districts
-        assert ["Samarqand viloyati", "Urgut tumani", 1, 1.0, 1 / 3] in districts
+        districts = [r for r in _rows(wb["Tumanlar"]) if r and r[1] in names]
+        # Ranked across the republic: Urgut (93), Koson (58), Qarshi (not scored yet).
+        assert [r[2] for r in districts] == ["Urgut tumani", "Koson tumani", "Qarshi shahri"]
+        assert districts[1] == [2, "Qashqadaryo viloyati", "Koson tumani", 1, 0.5, 1 / 3,
+                                1, 0, 0, 0, 1, 58]
+        assert districts[2][-1] == "—"
 
         rating = _rows(wb["Reyting"])
         ali = [r for r in rating if r and r[1] == "Ali Valiyev"][0]
-        assert ali[0] == 1 and ali[3:8] == [1, 0, 0, 1, 1] and ali[9] == 1.0
+        assert ali[3:8] == [1, 0, 0, 1, 1] and ali[9] == 58
         tricky = [c for row in wb["Reyting"].iter_rows() for c in row if c.value == '=HYPERLINK("http://x")']
         assert tricky and tricky[0].data_type == "s"
 

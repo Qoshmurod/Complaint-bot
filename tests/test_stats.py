@@ -19,6 +19,7 @@ from bot.services.report import (
     OPEN,
     RED,
     YELLOW,
+    appeal_points,
     build_report,
     deadline_colour,
     latest_trigger,
@@ -41,33 +42,58 @@ def t(day, hour=10, minute=0, second=0):
     return datetime(2026, 12, day, hour, minute, second, tzinfo=UTC)
 
 
-# --- deadline colours ----------------------------------------------------------
+# --- outcomes (green / yellow / red / in progress) and the closure score ---------------
 @pytest.mark.parametrize(
     "closed_after, now_after, expected",
     [
         # closed: measured at closing time, whenever the report is made
         (timedelta(days=15), timedelta(days=40), GREEN),  # exactly at the deadline
-        (timedelta(days=15, seconds=1), timedelta(days=40), YELLOW),
-        (timedelta(days=18), timedelta(days=40), YELLOW),  # exactly 3 days late
-        (timedelta(days=18, seconds=1), timedelta(days=40), RED),
+        (timedelta(days=15, seconds=1), timedelta(days=40), YELLOW),  # closed late
+        (timedelta(days=30), timedelta(days=40), YELLOW),  # closed very late: still done
         (timedelta(days=1), timedelta(days=2), GREEN),
         # still open: measured now
         (None, timedelta(days=15), OPEN),  # deadline not passed yet
-        (None, timedelta(days=15, seconds=1), YELLOW),
-        (None, timedelta(days=18), YELLOW),
-        (None, timedelta(days=18, seconds=1), RED),
+        (None, timedelta(days=15, seconds=1), RED),  # overdue and not done
+        (None, timedelta(days=40), RED),
     ],
 )
 def test_deadline_colour_boundaries(closed_after, now_after, expected):
     created = t(1)
     closed = created + closed_after if closed_after is not None else None
-    assert deadline_colour(created, closed, created + now_after, 15, 3) == expected
+    assert deadline_colour(created, closed, created + now_after, 15) == expected
 
 
-def test_deadline_colour_custom_deadline_and_zero_grace():
+def test_deadline_colour_custom_deadline():
     created = t(1)
-    assert deadline_colour(created, created + timedelta(days=10), t(30), 10, 0) == GREEN
-    assert deadline_colour(created, created + timedelta(days=10, seconds=1), t(30), 10, 0) == RED
+    assert deadline_colour(created, created + timedelta(days=10), t(30), 10) == GREEN
+    assert deadline_colour(created, created + timedelta(days=10, seconds=1), t(30), 10) == YELLOW
+
+
+@pytest.mark.parametrize(
+    "closed_after, expected",
+    [
+        (timedelta(0), 100),  # closed at once
+        (timedelta(days=7, hours=12), 75),  # half the time left
+        (timedelta(days=12), 60),
+        (timedelta(days=15), 50),  # on the last minute
+        (timedelta(days=15, seconds=1), 40),  # late, first day
+        (timedelta(days=16), 40),
+        (timedelta(days=16, seconds=1), 35),  # second day late
+        (timedelta(days=20), 20),  # 5 days late
+        (timedelta(days=21), 15),
+        (timedelta(days=22), 10),  # never below 10 once closed
+        (timedelta(days=60), 10),
+    ],
+)
+def test_closure_score_rewards_closing_early(closed_after, expected):
+    created = t(1)
+    assert appeal_points(created, created + closed_after, t(30), 15) == pytest.approx(expected)
+
+
+def test_closure_score_for_open_appeals():
+    created = t(1)
+    assert appeal_points(created, None, created + timedelta(days=15), 15) is None  # in progress
+    assert appeal_points(created, None, created + timedelta(days=15, seconds=1), 15) == 0
 
 
 # --- database: assignment and closed_at ------------------------------------------
@@ -255,9 +281,10 @@ def test_weekly_report_contents():
         assert rep.by_district[SAM] == {"Urgut tumani": 1}
         assert rep.period == "07.12.2026 – 13.12.2026"
 
-        # Ranking by share of green: Ali 2 of 3 = 67%, Karim 1 of 2 = 50%.
-        assert [(s.name, s.percent) for s in rep.scores] == [
-            ("Ali Valiyev (@ali_v)", 67), ("Karim", 50),
+        # Ranking by the closure score. Ali: closed on day 10 (66.7), 15 (50) and 17
+        # (2 days late, 35) -> 51. Karim: closed on day 1 (96.7), one open overdue (0) -> 48.
+        assert [(s.name, s.score) for s in rep.scores] == [
+            ("Ali Valiyev (@ali_v)", 51), ("Karim", 48),
         ]
         ali = rep.scores[0].counts
         # Ali also has last week's 3 fresh appeals, still within the deadline.
@@ -269,11 +296,12 @@ def test_weekly_report_contents():
 
         text = render_report(rep)
         assert "Jami murojaatlar:</b> 4 ta" in text
-        assert "<b>Qashqadaryo viloyati</b> — 3 ta" in text
-        assert "   • Koson tumani — 2" in text
+        assert "1. <b>Qashqadaryo viloyati</b> — 3 ta — <b>⭐ —</b>" in text  # nothing due yet
+        assert "   • Koson tumani — 2 ta — ⭐ — · 🟢 0 · 🟡 0 · 🔴 0 · ⏳ 2" in text
         assert text.index("Qashqadaryo viloyati</b> — 3") < text.index("Samarqand viloyati</b> — 1")
         assert "1. <b>Ali Valiyev (@ali_v)</b> — Qashqadaryo viloyati" in text
-        assert "🟢 2 · 🟡 1 · 🔴 0 · ⏳ 3 — <b>67%</b>" in text
+        assert "🟢 2 · 🟡 1 · 🔴 0 · ⏳ 3 — <b>⭐ 51 ball</b>" in text
+        assert texts.REPORT_SCORE_NOTE in text
         assert "Zarina &lt;Q&gt;" in text  # names are escaped
         assert "Buxoro viloyati: 🟢 0 · 🟡 0 · 🔴 1 · ⏳ 0" in text
         assert "Muddat: 15 kun" in text

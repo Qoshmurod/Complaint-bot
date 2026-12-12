@@ -223,22 +223,33 @@ REPORT_ON_DEMAND = "Murojaatlar hisoboti"
 REPORT_TITLE = "📊 <b>{title}</b>"
 REPORT_PERIOD = "🗓 {period}"
 REPORT_TOTAL = "📨 <b>Jami murojaatlar:</b> {total} ta"
-REPORT_BY_REGION = "📍 <b>Viloyat va tumanlar kesimida:</b>"
-REPORT_REGION_LINE = "<b>{region}</b> — {count} ta"
-REPORT_DISTRICT_LINE = "   • {district} — {count}"
+# Regions and districts ranked by the closure score (who did the work and how fast).
+REPORT_BY_REGION_RATING = "📍 <b>Viloyatlar va tumanlar reytingi</b> (ball bo'yicha):"
+REPORT_REGION_RANK = "{place}. <b>{region}</b> — {count} ta{share} — <b>⭐ {score}</b>"
+REPORT_REGION_SHARE_PART = " ({share}%)"
+REPORT_UNIT_COUNTS = "   {counts}"
+REPORT_DISTRICT_RANK = "   • {district} — {count} ta — ⭐ {score} · {counts}"
+REPORT_OVERDUE_TITLE = "🔴 <b>Muddati o'tib, hali yopilmagan murojaatlar:</b>"
+REPORT_OVERDUE_LINE = "• {region}, {district} — {count} ta"
 REPORT_RATING_TITLE = "🏆 <b>Mas'ullar reytingi</b>"
 REPORT_RATING_NOTE = (
     "<i>{period} davrida kelgan murojaatlar, holat {made_at} bo'yicha. "
     "Muddat: {days} kun.</i>"
 )
 REPORT_LEGEND = (
-    "🟢 muddatida · 🟡 {grace} kungacha kechikkan · 🔴 {grace} kundan ko'p kechikkan · "
-    "⏳ muddati tugamagan · ↗️ muddati uzaytirilgan ({extended} kungacha)"
+    "🟢 muddatida yopilgan · 🟡 kechikib yopilgan · 🔴 muddati o'tgan, yopilmagan · "
+    "⏳ muddati bor, ishlanmoqda · ↗️ muddati uzaytirilgan ({extended} kungacha)"
+)
+REPORT_SCORE_NOTE = (
+    "<i>⭐ Ball (0–100): muddatida yopilsa 50–100, qancha erta yopilsa shuncha yuqori "
+    "(darhol ≈100, oxirgi kuni 50); kechikib yopilsa 40, har keyingi kechikkan kun uchun "
+    "−5, kamida 10; muddati o'tib yopilmagan bo'lsa 0. Muddati bor murojaatlar "
+    "baholanmaydi. Ball — baholangan murojaatlar o'rtachasi.</i>"
 )
 REPORT_COUNTS = "🟢 {green} · 🟡 {yellow} · 🔴 {red} · ⏳ {open}"
 REPORT_COUNTS_EXTENDED = " · ↗️ {extended}"
 REPORT_PERSON_LINE = "{place}. <b>{name}</b> — {region}"
-REPORT_PERSON_SCORE = "   {counts} — <b>{percent}%</b>"
+REPORT_PERSON_SCORE = "   {counts} — <b>⭐ {score} ball</b>"
 REPORT_PERSON_BAR = "   {bar}"
 REPORT_NOT_RATED = "⏳ <b>Hali baholanmagan</b> (muddati tugagan murojaat yo'q):"
 REPORT_NOT_RATED_LINE = "• {name} — {region}: {counts}"
@@ -285,10 +296,8 @@ REPORT_REPUBLIC = "🇺🇿 <b>Respublika bo'yicha:</b> {total} ta murojaat"
 REPORT_STATUS_LINE = (
     "✅ Hal qilindi: {resolved} · ❌ Rad etildi: {rejected} · 🔎 Ko'rib chiqilmoqda: {open}"
 )
-REPORT_DEADLINE_LINE = "⏱ Muddat bo'yicha: {counts}"
-REPORT_BY_REGION_ALL = "📍 <b>Viloyatlar va tumanlar kesimida:</b>"
-REPORT_REGION_SHARE = "<b>{region}</b> — {count} ta ({share}%)"
-REPORT_REGION_EMPTY = "{region} — 0"
+REPORT_DEADLINE_LINE = "⏱ Muddat bo'yicha: {counts} — <b>⭐ {score} ball</b>"
+REPORT_REGION_EMPTY = "–. {region} — 0 (murojaat kelmagan)"
 
 MASUL_HELP = (
     "👮 <b>Viloyat mas'ullari</b>\n"
