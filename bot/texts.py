@@ -233,11 +233,13 @@ REPORT_RATING_NOTE = (
 )
 REPORT_LEGEND = (
     "🟢 muddatida · 🟡 {grace} kungacha kechikkan · 🔴 {grace} kundan ko'p kechikkan · "
-    "⏳ muddati tugamagan"
+    "⏳ muddati tugamagan · ↗️ muddati uzaytirilgan ({extended} kungacha)"
 )
 REPORT_COUNTS = "🟢 {green} · 🟡 {yellow} · 🔴 {red} · ⏳ {open}"
+REPORT_COUNTS_EXTENDED = " · ↗️ {extended}"
 REPORT_PERSON_LINE = "{place}. <b>{name}</b> — {region}"
 REPORT_PERSON_SCORE = "   {counts} — <b>{percent}%</b>"
+REPORT_PERSON_BAR = "   {bar}"
 REPORT_NOT_RATED = "⏳ <b>Hali baholanmagan</b> (muddati tugagan murojaat yo'q):"
 REPORT_NOT_RATED_LINE = "• {name} — {region}: {counts}"
 REPORT_UNASSIGNED = "⚠️ <b>Mas'ul belgilanmagan murojaatlar:</b>"
@@ -248,6 +250,42 @@ REPORT_BAD_ARGS = (
     "<code>/hisobot 01.11.2026 30.11.2026</code> (sanalar kiritilgan holda)."
 )
 REPORT_RANGE_TOO_LONG = "Davr {max} kundan oshmasin."
+
+# Period reports (private chat: owner, super admins, report viewers).
+REPORT_MENU = (
+    "📊 <b>Hisobot</b>\n"
+    "Davrni tanlang. Boshqa davr uchun sanalarni yozing: "
+    "<code>/hisobot 01.01.2026 31.12.2026</code>"
+)
+REPORT_PRIVATE_DENIED = (
+    "⛔ Hisobotni bot egasi, super adminlar va ega ruxsat bergan xodimlar oladi. "
+    "Ruxsat so'rash: /admin"
+)
+REPORT_PERIOD_TITLES = {
+    "w": "Haftalik hisobot",
+    "m": "Oylik hisobot",
+    "h": "Yarim yillik hisobot",
+    "y": "Yillik hisobot",
+}
+REPORT_PERIOD_BUTTONS = {
+    ("w", 0): "📅 Bu hafta",
+    ("w", 1): "◀️ O'tgan hafta",
+    ("m", 0): "📅 Bu oy",
+    ("m", 1): "◀️ O'tgan oy",
+    ("h", 0): "📅 Bu yarim yil",
+    ("h", 1): "◀️ O'tgan yarim yil",
+    ("y", 0): "📅 Bu yil",
+    ("y", 1): "◀️ O'tgan yil",
+}
+REPORT_MAKING = "⏳ Tayyorlanmoqda…"
+REPORT_REPUBLIC = "🇺🇿 <b>Respublika bo'yicha:</b> {total} ta murojaat"
+REPORT_STATUS_LINE = (
+    "✅ Hal qilindi: {resolved} · ❌ Rad etildi: {rejected} · 🔎 Ko'rib chiqilmoqda: {open}"
+)
+REPORT_DEADLINE_LINE = "⏱ Muddat bo'yicha: {counts}"
+REPORT_BY_REGION_ALL = "📍 <b>Viloyatlar va tumanlar kesimida:</b>"
+REPORT_REGION_SHARE = "<b>{region}</b> — {count} ta ({share}%)"
+REPORT_REGION_EMPTY = "{region} — 0"
 
 MASUL_HELP = (
     "👮 <b>Viloyat mas'ullari</b>\n"
@@ -279,11 +317,19 @@ MASUL_NEED_TARGET = (
 MASUL_NO_BOTS = "Botni mas'ul qilib bo'lmaydi."
 
 # --- access control (owner, super admin, operator) -----------------------------
-ROLE_NAMES = {"operator": "Operator", "super": "Super admin", "owner": "Ega"}
+ROLE_NAMES = {
+    "operator": "Operator",
+    "super": "Super admin",
+    "viewer": "Hisobot ko'ruvchi",
+    "owner": "Ega",
+}
 ACCESS_SENT = "✅ So'rovingiz bot egasiga yuborildi. Javobni kuting."
 ACCESS_PENDING = "⏳ So'rovingiz ko'rib chiqilmoqda."
 ACCESS_HAS_ROLE = "Sizning rolingiz: {role}."
 ACCESS_GRANTED = "✅ Sizga «{role}» roli berildi. Nazorat guruhiga qo'shilishni so'rang."
+ACCESS_GRANTED_VIEWER = (
+    "✅ Sizga «Hisobot ko'ruvchi» roli berildi. Hisobot olish uchun botga /hisobot yuboring."
+)
 ACCESS_REJECTED = "❌ So'rovingiz rad etildi."
 ACCESS_REMOVED = "Sizning rolingiz olib tashlandi."
 ACCESS_DENIED = "⛔ Ruxsat yo'q. Botga /admin yuboring."
@@ -308,6 +354,7 @@ OWNER_DECIDED_REJECT = "❌ Rad etildi ({by}, {time})."
 BTN_GRANT_OPERATOR = "👮 Operator"
 BTN_GRANT_SUPER = "⭐ Super admin"
 BTN_REJECT = "❌ Rad etish"
+BTN_GRANT_VIEWER = "📊 Hisobot ko'ruvchi"
 BTN_CHANGE_ROLE = "🔁 {n}"
 BTN_REMOVE = "🗑 {n}"
 BTN_YES = "✅ Ha"
@@ -317,8 +364,13 @@ PANEL_EMPTY = "Hali hech kimga rol berilmagan. Xodim botga /admin yuborsin."
 PANEL_LINE = "{n}. <b>{name}</b> — {role}, {date} (ID <code>{id}</code>)"
 PANEL_PENDING_TITLE = "⏳ <b>Kutilayotgan so'rovlar</b>"
 PANEL_PENDING_LINE = "{n}. {who}, ID <code>{id}</code>, {time}"
-PANEL_HELP = "🔁 — rolni almashtirish (operator ↔ super admin), 🗑 — olib tashlash."
+PANEL_HELP = (
+    "🔁 — rolni almashtirish (operator ↔ super admin), 🗑 — olib tashlash. "
+    "Hisobotni (/hisobot) ega, super adminlar va hisobot ko'ruvchilar oladi."
+)
 PANEL_CONFIRM_REMOVE = "🗑 <b>{name}</b> ({role}) rolini olib tashlaysizmi? Nazorat guruhidan ham chiqariladi."
+PANEL_CONFIRM_REMOVE_VIEWER = "🗑 <b>{name}</b> ({role}) rolini olib tashlaysizmi?"
+PANEL_REMOVED_VIEWER = "🗑 <b>{name}</b> roli olib tashlandi."
 PANEL_REMOVED = "🗑 <b>{name}</b> roli olib tashlandi va nazorat guruhidan chiqarildi."
 PANEL_REMOVED_KICK_FAILED = (
     "🗑 <b>{name}</b> roli olib tashlandi. Botda «Foydalanuvchilarni bloklash» huquqi "
@@ -327,3 +379,18 @@ PANEL_REMOVED_KICK_FAILED = (
 PANEL_CHANGED = "🔁 <b>{name}</b> endi: {role}."
 PANEL_NOT_FOUND = "Bu xodimning roli allaqachon o'zgargan."
 MY_ID = "Sizning Telegram ID: <code>{id}</code>"
+
+# --- deadline extension (control group) ---------------------------------------------
+DEADLINE_LINE = "⏰ <b>Muddat:</b> {date}"
+DEADLINE_LINE_EXTENDED = "⏰ <b>Muddat:</b> {date} <i>(uzaytirilgan{by})</i>"
+BTN_EXTEND = "↗️ Muddatni uzaytirish"
+BTN_EXTEND_YES = "✅ {date} gacha uzaytirish"
+BTN_EXTEND_NO = "↩️ Orqaga"
+EXTEND_DONE = "Muddat uzaytirildi"
+EXTEND_REFUSED = (
+    "Uzaytirib bo'lmaydi: murojaat yopilgan, allaqachon uzaytirilgan yoki odatiy muddat o'tgan."
+)
+EXTEND_CITIZEN = (
+    "🔔 Murojaatingiz <b>№{number}</b> qo'shimcha o'rganishni talab qilgani uchun "
+    "ko'rib chiqish muddati <b>{date}</b> gacha uzaytirildi."
+)

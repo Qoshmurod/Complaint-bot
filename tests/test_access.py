@@ -126,10 +126,16 @@ def test_3_request_approved_as_operator_who_can_then_work():
             request = [c for c in h.session.sent_to(OWNER.id) if isinstance(c, SendMessage)][-1]
             assert f"ID {OPERATOR.id}" in request.text and "Operator Karimov" in request.text
             buttons = [b.text for row in request.reply_markup.inline_keyboard for b in row]
-            assert buttons == [texts.BTN_GRANT_OPERATOR, texts.BTN_GRANT_SUPER, texts.BTN_REJECT]
+            assert buttons == [
+                texts.BTN_GRANT_OPERATOR, texts.BTN_GRANT_SUPER,
+                texts.BTN_GRANT_VIEWER, texts.BTN_REJECT,
+            ]
             # The role is not in the button: only the action and the person's id.
             assert all(
-                b.callback_data in {f"acc:op:{OPERATOR.id}", f"acc:super:{OPERATOR.id}", f"acc:rej:{OPERATOR.id}"}
+                b.callback_data in {
+                    f"acc:op:{OPERATOR.id}", f"acc:super:{OPERATOR.id}",
+                    f"acc:view:{OPERATOR.id}", f"acc:rej:{OPERATOR.id}",
+                }
                 for row in request.reply_markup.inline_keyboard for b in row
             )
 
@@ -436,7 +442,8 @@ def test_panel_lists_staff_and_waiting_requests_with_buttons():
             data = [b.callback_data for row in panel.reply_markup.inline_keyboard for b in row]
             assert data == [
                 f"pnl:chg:{BOSS.id}", f"pnl:del:{BOSS.id}",
-                f"pnl:op:{STRANGER.id}", f"pnl:super:{STRANGER.id}", f"pnl:rej:{STRANGER.id}",
+                f"pnl:op:{STRANGER.id}", f"pnl:super:{STRANGER.id}", f"pnl:view:{STRANGER.id}",
+                f"pnl:rej:{STRANGER.id}",
             ]
             # Approving from the panel redraws it.
             await h.owner_click(PanelCb(action="op", uid=STRANGER.id))

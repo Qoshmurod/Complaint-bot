@@ -49,6 +49,16 @@ class StatusCb(CallbackData, prefix="st"):
     status: str
 
 
+class ExtendCb(CallbackData, prefix="ext"):
+    appeal_id: int
+    step: str  # "ask" (show confirmation) / "yes" / "no" (back to status buttons)
+
+
+class ReportCb(CallbackData, prefix="rep"):
+    period: str  # "w" week / "m" month / "h" half-year / "y" year
+    prev: int  # 0 = current period so far, 1 = the previous whole period
+
+
 class MasulCb(CallbackData, prefix="ms"):
     code: str  # region code, or "x" to cancel
     uid: int  # Telegram id of the person being made responsible
@@ -127,14 +137,32 @@ def confirm_kb() -> InlineKeyboardMarkup:
     return b.as_markup()
 
 
-def status_kb(appeal_id: int, current: str) -> InlineKeyboardMarkup:
-    """Status buttons shown under each appeal in the control group."""
+def status_kb(appeal_id: int, current: str, can_extend: bool = False) -> InlineKeyboardMarkup:
+    """Status buttons shown under each appeal in the control group.
+
+    `can_extend` adds the "extend the deadline" button (open, not extended yet, and the
+    usual deadline has not passed; see bot/services/deadline.py).
+    """
     b = InlineKeyboardBuilder()
+    count = 0
     for key, label in texts.STATUSES.items():
         if key in ("new", current):
             continue
         b.button(text=label, callback_data=StatusCb(appeal_id=appeal_id, status=key))
-    b.adjust(2)
+        count += 1
+    sizes = [2] * (count // 2) + ([1] if count % 2 else [])
+    if can_extend:
+        b.button(text=texts.BTN_EXTEND, callback_data=ExtendCb(appeal_id=appeal_id, step="ask"))
+        sizes.append(1)
+    b.adjust(*sizes)
+    return b.as_markup()
+
+
+def extend_confirm_kb(appeal_id: int, date: str) -> InlineKeyboardMarkup:
+    b = InlineKeyboardBuilder()
+    b.button(text=texts.BTN_EXTEND_YES.format(date=date), callback_data=ExtendCb(appeal_id=appeal_id, step="yes"))
+    b.button(text=texts.BTN_EXTEND_NO, callback_data=ExtendCb(appeal_id=appeal_id, step="no"))
+    b.adjust(1)
     return b.as_markup()
 
 
@@ -185,7 +213,7 @@ def masul_regions_kb(uid: int) -> InlineKeyboardMarkup:
 # Callback data carries only the action and the target user id. The role is always
 # read from the database, and every handler checks that the presser is the owner.
 class AccessCb(CallbackData, prefix="acc"):
-    action: str  # "op" / "super" / "rej"
+    action: str  # "op" / "super" / "view" / "rej"
     uid: int
 
 
@@ -200,24 +228,33 @@ def access_request_kb(uid: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text=texts.BTN_GRANT_OPERATOR, callback_data=AccessCb(action="op", uid=uid))
     kb.button(text=texts.BTN_GRANT_SUPER, callback_data=AccessCb(action="super", uid=uid))
+    kb.button(text=texts.BTN_GRANT_VIEWER, callback_data=AccessCb(action="view", uid=uid))
     kb.button(text=texts.BTN_REJECT, callback_data=AccessCb(action="rej", uid=uid))
-    kb.adjust(2, 1)
+    kb.adjust(2, 2)
     return kb.as_markup()
 
 
-def staff_panel_kb(staff: list[int], pending: list[int]) -> InlineKeyboardMarkup | None:
-    """Rows numbered like the panel text: change/remove per person, then requests."""
+def staff_panel_kb(
+    staff: list[tuple[int, str]], pending: list[int]
+) -> InlineKeyboardMarkup | None:
+    """Rows numbered like the panel text: change/remove per person, then requests.
+
+    `staff` holds (user id, role). Report viewers have no change button: 🔁 only swaps
+    operator and super admin.
+    """
     kb = InlineKeyboardBuilder()
     sizes = []
-    for n, uid in enumerate(staff, 1):
-        kb.button(text=texts.BTN_CHANGE_ROLE.format(n=n), callback_data=PanelCb(action="chg", uid=uid))
+    for n, (uid, role) in enumerate(staff, 1):
+        if role != "viewer":
+            kb.button(text=texts.BTN_CHANGE_ROLE.format(n=n), callback_data=PanelCb(action="chg", uid=uid))
         kb.button(text=texts.BTN_REMOVE.format(n=n), callback_data=PanelCb(action="del", uid=uid))
-        sizes.append(2)
+        sizes.append(1 if role == "viewer" else 2)
     for n, uid in enumerate(pending, 1):
         kb.button(text=f"👮 {n}", callback_data=PanelCb(action="op", uid=uid))
         kb.button(text=f"⭐ {n}", callback_data=PanelCb(action="super", uid=uid))
+        kb.button(text=f"📊 {n}", callback_data=PanelCb(action="view", uid=uid))
         kb.button(text=f"❌ {n}", callback_data=PanelCb(action="rej", uid=uid))
-        sizes.append(3)
+        sizes.append(4)
     if not sizes:
         return None
     kb.adjust(*sizes)
@@ -228,4 +265,13 @@ def confirm_remove_kb(uid: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text=texts.BTN_YES, callback_data=PanelCb(action="yes", uid=uid))
     kb.button(text=texts.BTN_NO, callback_data=PanelCb(action="back", uid=0))
+    return kb.as_markup()
+
+
+# --- period reports (private chat) ---------------------------------------------------
+def report_menu_kb() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for (period, prev), label in texts.REPORT_PERIOD_BUTTONS.items():
+        kb.button(text=label, callback_data=ReportCb(period=period, prev=prev))
+    kb.adjust(2)
     return kb.as_markup()

@@ -2,6 +2,8 @@
 
 Roles: owner (OWNER_ID in .env), super admin and operator (approved by the owner,
 stored in the `roles` table). Telegram group administrator status gives no rights.
+A report viewer ('viewer') may only get reports in a private chat with the bot; it has
+no rights in the control group.
 Roles are read from the database on every action, so a removed person loses access
 at once, without a restart.
 
@@ -17,7 +19,10 @@ from bot.db import Database
 OWNER = "owner"
 SUPER = "super"
 OPERATOR = "operator"
-LEVEL = {OPERATOR: 1, SUPER: 2, OWNER: 3}
+VIEWER = "viewer"
+LEVEL = {VIEWER: 0, OPERATOR: 1, SUPER: 2, OWNER: 3}
+# Who may get period reports in a private chat with the bot.
+REPORT_ROLES = frozenset({OWNER, SUPER, VIEWER})
 
 # Telegram's placeholder user for messages an anonymous admin sends "as the group".
 ANONYMOUS_ADMIN_BOT_ID = 1087968824
@@ -43,6 +48,13 @@ async def role_of(db: Database, config: Config, user_id: int | None) -> str | No
 async def has_role(db: Database, config: Config, user_id: int | None, need: str) -> bool:
     role = await role_of(db, config, user_id)
     return role is not None and LEVEL[role] >= LEVEL[need]
+
+
+async def can_view_reports(db: Database, config: Config, user_id: int | None) -> bool:
+    """Owner, super admins and report viewers. Off in legacy mode (no OWNER_ID)."""
+    if not enabled(config):
+        return False
+    return await role_of(db, config, user_id) in REPORT_ROLES
 
 
 def is_anonymous(message: Message) -> bool:

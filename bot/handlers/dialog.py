@@ -46,7 +46,6 @@ from bot.keyboards import (
     WriteCb,
     dialog_pick_kb,
     main_menu_kb,
-    status_kb,
     write_kb,
 )
 from bot.services import access
@@ -55,8 +54,9 @@ from bot.services.delivery import (
     MAX_DOWNLOAD_BYTES,
     RENAME_KINDS,
     _send_one,
-    format_group_message,
+    group_header,
 )
+from bot.services.deadline import appeal_kb
 from bot.services.disk import DiskMonitor
 from bot.services.storage import DiskFullError, remove_local, store_attachments
 
@@ -327,15 +327,12 @@ async def _resume_after_answer(bot: Bot, config: Config, db: Database, appeal: A
     updated = await db.set_status(appeal.id, "in_progress")
     if updated is None or updated.group_message_id is None:
         return
-    files = len(await db.get_attachments(updated.id))
     try:
         await bot.edit_message_text(
-            format_group_message(
-                updated, files, config.timezone, changed_by=texts.STATUS_BY_CITIZEN
-            ),
+            await group_header(db, config, updated, changed_by=texts.STATUS_BY_CITIZEN),
             chat_id=config.admin_group_id,
             message_id=updated.group_message_id,
-            reply_markup=status_kb(updated.id, updated.status),
+            reply_markup=appeal_kb(updated, config),
         )
     except TelegramAPIError:
         log.warning("Could not update the header of appeal %s", updated.id)

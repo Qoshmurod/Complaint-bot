@@ -21,6 +21,8 @@ Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite), optional Redis for FSM state
 | 12 | Responsible person per region; new appeals assigned automatically (`/masul`) | `handlers/stats.py`, `db.py` |
 | 13 | Weekly report every Monday + `/hisobot`: counts by region/district, rating with 🟢/🟡/🔴 | `services/report.py` |
 | 14 | Access control: owner, super admin and operator roles approved by the owner (`/admin`, `/adminlar`) | `handlers/access.py`, `services/access.py` |
+| 15 | Deadline extension to one month (extra checking allowed by law), counted in the rating | `handlers/admin.py`, `services/deadline.py` |
+| 16 | Period reports in a private chat (week / month / half-year / year) for the owner, super admins and report viewers | `handlers/stats.py`, `services/report.py` |
 
 ## Setup
 
@@ -61,7 +63,7 @@ to use memory storage (fine for local testing).
 (name → phone) → text (20–3500 chars) → attachments (≤10) → preview → **Yuborish** → number `№000123`.
 
 Commands: `/start`, `/new`, `/status`, `/cancel`, `/help`, `/id`; staff: `/admin`;
-owner: `/adminlar`; in group: `/id`, `/masul`, `/masul_ochir`, `/hisobot`.
+owner: `/adminlar`; owner, super admins and report viewers: `/hisobot` (private chat); in group: `/id`, `/masul`, `/masul_ochir`, `/hisobot`.
 
 **Write about this appeal.** `/status` (*📋 Mening murojaatlarim*) lists the citizen's
 last 10 appeals. Each open appeal gets a button *✍️ №000123 haqida yozish*. Pressing it
@@ -168,16 +170,22 @@ The bot has one **owner** (`OWNER_ID` in `.env`). Nobody can work with appeals u
 owner has approved them. Only the role stored in the bot's database counts: Telegram
 group administrator status gives no rights.
 
-| Action | Operator | Super admin | Owner |
-|---|:-:|:-:|:-:|
-| Change appeal status (buttons), reply to the citizen, `#note` internal notes | ✔ | ✔ | ✔ |
-| `/hisobot`, `/masul` (list) | ✔ | ✔ | ✔ |
-| `/masul` (set), `/masul_ochir` | ✘ | ✔ | ✔ |
-| Approve/reject requests, give/change/remove roles, `/adminlar` | ✘ | ✘ | ✔ |
+| Action | Report viewer | Operator | Super admin | Owner |
+|---|:-:|:-:|:-:|:-:|
+| Change appeal status (buttons), extend the deadline, reply to the citizen, `#note` | ✘ | ✔ | ✔ | ✔ |
+| `/hisobot` and `/masul` (list) in the control group | ✘ | ✔ | ✔ | ✔ |
+| `/hisobot` in a private chat (week / month / half-year / year reports) | ✔ | ✘ | ✔ | ✔ |
+| `/masul` (set), `/masul_ochir` | ✘ | ✘ | ✔ | ✔ |
+| Approve/reject requests, give/change/remove roles, `/adminlar` | ✘ | ✘ | ✘ | ✔ |
+
+A **report viewer** (*📊 Hisobot ko'ruvchi*) only gets reports from the bot in a private
+chat, for example a manager outside the control group. They have no rights in the group,
+are not removed from it when the role is taken away, and have no 🔁 button (🔁 only swaps
+operator and super admin).
 
 **Getting access.** A staff member opens the bot in a private chat and sends `/admin`.
-The owner gets a message with name, @username, Telegram id and time, and three buttons:
-*👮 Operator*, *⭐ Super admin*, *❌ Rad etish*. Both sides are told the result. One waiting
+The owner gets a message with name, @username, Telegram id and time, and four buttons:
+*👮 Operator*, *⭐ Super admin*, *📊 Hisobot ko'ruvchi*, *❌ Rad etish*. Both sides are told the result. One waiting
 request per person; after a rejection a new request is accepted 24 hours later. If the bot
 cannot message the owner, the request stays saved (the owner sees it in `/adminlar`) and
 the person is asked to try later. A button pressed again after the decision does nothing.
@@ -251,6 +259,23 @@ An appeal is closed when its status becomes *Hal qilindi* or *Rad etildi*
 | ⏳ | still open and within the deadline: in progress, not counted against anyone |
 
 Score = share of 🟢 among 🟢+🟡+🔴. The rating is sorted by score, then fewer 🔴.
+Each person also gets a bar of ten coloured squares (🟩🟨🟥⬜) in proportion to their
+appeals, so the picture is visible at a glance.
+
+### Extending the deadline (up to one month)
+
+When the law allows extra checking, an operator presses *↗️ Muddatni uzaytirish* under the
+appeal and confirms *✅ DD.MM.YYYY gacha uzaytirish*. The deadline becomes
+`EXTENDED_DEADLINE_DAYS` (default **30**) days after receipt; the header shows
+*⏰ Muddat: … (uzaytirilgan, name)* and the citizen is told the new date.
+
+- once per appeal, only while it is open, and only **before** the usual 15-day deadline
+  passes (a missed deadline cannot be hidden afterwards);
+- an extended appeal is coloured against its new deadline: closed by then is 🟢, the
+  🟡/🔴 grace days count from the new date;
+- extended appeals are also counted separately (↗️) in the report.
+
+Write the reason for the extension as a `#note` reply under the appeal.
 
 ### Weekly report and `/hisobot`
 
@@ -275,7 +300,24 @@ Any member of the control group can ask for a report:
 - `/hisobot 01.11.2026 30.11.2026`: that period (both dates included, up to 366 days);
   the rating covers appeals received in the same period.
 
-An existing database is upgraded on start: `appeals` gets `assigned_to`, `assigned_at`
+### Period reports in a private chat
+
+The owner, super admins and report viewers send `/hisobot` to the bot in a private chat
+and pick a period: *Bu hafta / O'tgan hafta*, *Bu oy / O'tgan oy*, *Bu yarim yil / O'tgan
+yarim yil* (January–June, July–December), *Bu yil / O'tgan yil*. "Bu" is the current
+period up to now, "O'tgan" the previous whole one, in local time. `/hisobot 01.01.2026
+31.12.2026` gives any other period (up to 366 days). The report shows:
+
+- the republic total, with resolved / rejected / still open counts and the deadline colours;
+- every region (zeros too) with its count and share, and its districts;
+- the responsible-person rating for appeals received in that period.
+
+Access is checked on every button press, so a removed person loses it at once. In legacy
+mode (no `OWNER_ID`) private reports are off.
+
+An existing database is upgraded on start: `appeals` gets `due_at`, `extended_by` and
+`extended_at` (extensions), the `roles` table is rebuilt to allow the `viewer` role (rows
+kept), and before that `appeals` got `assigned_to`, `assigned_at`
 and `closed_at` (already closed appeals get `closed_at` = their last status change), and
 the tables `responsibles`, `staff` and `bot_settings` are created.
 
@@ -325,6 +367,10 @@ SHA-256 (appeal attachments and two-way message files), the "write about this ap
 `tests/test_stats.py` covers automatic assignment, the deadline colours at their
 boundaries, the weekly report contents and message splitting, the Monday trigger (sent
 once, retried after a failure, skipped when stale), and the `/masul` and `/hisobot` commands.
+`tests/test_extend_reports.py` covers deadline extension (confirmation, once only, refused
+after the usual deadline or when closed, colours against the new date), the colour bars,
+calendar periods (including the new year), period reports with every region, the report
+viewer role, and access to private reports.
 `tests/test_access.py` covers scenarios 1–10 of the Access Control TZ (no-role button and
 reply refused, request → approval, operator vs super admin on `/masul`, non-owner buttons,
 removal with ban/unban, one request and the 24-hour wait, anonymous admins, legacy mode,

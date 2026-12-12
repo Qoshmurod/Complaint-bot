@@ -22,7 +22,7 @@ from aiogram.types import (
 from bot import texts
 from bot.config import Config
 from bot.db import Appeal, Attachment, Database
-from bot.keyboards import status_kb
+from bot.services.deadline import appeal_kb
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +53,12 @@ def local_time(appeal: Appeal, tz: str) -> str:
 
 
 def format_group_message(
-    appeal: Appeal, files: int, tz: str, changed_by: str | None = None
+    appeal: Appeal,
+    files: int,
+    tz: str,
+    changed_by: str | None = None,
+    deadline_days: int | None = None,
+    extended_by: str | None = None,
 ) -> str:
     lines = [
         f"📨 <b>Murojaat №{appeal.number}</b>",
@@ -66,6 +71,15 @@ def format_group_message(
         lines.append(f"📞 <b>Telefon:</b> {escape(appeal.phone or 'ko‘rsatilmagan')}")
     lines += [
         f"🕒 <b>Sana/vaqt:</b> {local_time(appeal, tz)}",
+    ]
+    if deadline_days is not None:
+        due = appeal.deadline(deadline_days).astimezone(ZoneInfo(tz)).strftime("%d.%m.%Y %H:%M")
+        if appeal.is_extended:
+            by = f", {escape(extended_by)}" if extended_by else ""
+            lines.append(texts.DEADLINE_LINE_EXTENDED.format(date=due, by=by))
+        else:
+            lines.append(texts.DEADLINE_LINE.format(date=due))
+    lines += [
         f"📎 <b>Ilovalar:</b> {files} ta",
         f"📌 <b>Holat:</b> {texts.STATUSES[appeal.status]}"
         + (f" <i>({escape(changed_by)})</i>" if changed_by else ""),
@@ -76,6 +90,21 @@ def format_group_message(
         f"#murojaat{appeal.number}",
     ]
     return "\n".join(lines)
+
+
+async def group_header(
+    db: Database, config: Config, appeal: Appeal, changed_by: str | None = None
+) -> str:
+    """The appeal's header in the control group, with its deadline."""
+    files = len(await db.get_attachments(appeal.id))
+    extended_by = None
+    if appeal.extended_by is not None:
+        role = await db.get_role(appeal.extended_by)
+        extended_by = role.name if role else (await db.staff_names()).get(appeal.extended_by)
+    return format_group_message(
+        appeal, files, config.timezone, changed_by=changed_by,
+        deadline_days=config.deadline_days, extended_by=extended_by,
+    )
 
 
 def _caption(att: Attachment, number: str) -> str:
@@ -188,8 +217,8 @@ async def deliver(bot: Bot, config: Config, db: Database, appeal: Appeal) -> Non
     attachments = await db.get_attachments(appeal.id)
     header = await bot.send_message(
         config.admin_group_id,
-        format_group_message(appeal, len(attachments), config.timezone),
-        reply_markup=status_kb(appeal.id, appeal.status),
+        format_group_message(appeal, len(attachments), config.timezone, deadline_days=config.deadline_days),
+        reply_markup=appeal_kb(appeal, config),
     )
     # Mark as delivered right after the header so a retry never duplicates it.
     await db.set_group_message(appeal.id, header.message_id)

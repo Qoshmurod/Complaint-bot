@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS {name} (
     assigned_at      TEXT,
     -- When the appeal was resolved/rejected; NULL while it is open. Used for deadlines.
     closed_at        TEXT,
+    -- Extended deadline (extra checking allowed by law); NULL = the usual DEADLINE_DAYS.
+    due_at           TEXT,
+    extended_by      INTEGER,
+    extended_at      TEXT,
     -- Anonymous appeals must never carry personal data.
     CHECK (is_anonymous = 0 OR (full_name IS NULL AND phone IS NULL))
 );
@@ -103,7 +107,7 @@ CREATE TABLE IF NOT EXISTS bot_settings (
 -- Access control. The owner is not stored here: the owner comes from OWNER_ID.
 CREATE TABLE IF NOT EXISTS roles (
     user_id    INTEGER PRIMARY KEY,
-    role       TEXT    NOT NULL CHECK (role IN ('operator','super')),
+    role       TEXT    NOT NULL CHECK (role IN ('operator','super','viewer')),
     name       TEXT    NOT NULL,
     granted_by INTEGER,
     granted_at TEXT    NOT NULL
@@ -174,6 +178,11 @@ APPEAL_ASSIGNMENT_COLUMNS = {
     "assigned_to": "INTEGER",
     "assigned_at": "TEXT",
     "closed_at": "TEXT",
+}
+APPEAL_EXTENSION_COLUMNS = {
+    "due_at": "TEXT",
+    "extended_by": "INTEGER",
+    "extended_at": "TEXT",
 }
 # Tables whose rows carry a Telegram file that is downloaded and hashed.
 FILE_TABLES = ("attachments", "messages")
@@ -247,6 +256,9 @@ class Appeal:
     assigned_to: int | None = None
     assigned_at: datetime | None = None
     closed_at: datetime | None = None
+    due_at: datetime | None = None  # set only when the deadline was extended
+    extended_by: int | None = None
+    extended_at: datetime | None = None
 
     @property
     def number(self) -> str:
@@ -275,7 +287,18 @@ class Appeal:
             assigned_to=row["assigned_to"],
             assigned_at=_dt(row["assigned_at"]),
             closed_at=_dt(row["closed_at"]),
+            due_at=_dt(row["due_at"]),
+            extended_by=row["extended_by"],
+            extended_at=_dt(row["extended_at"]),
         )
+
+    @property
+    def is_extended(self) -> bool:
+        return self.due_at is not None
+
+    def deadline(self, deadline_days: int) -> datetime:
+        """When the appeal is due: the extended date, or DEADLINE_DAYS after receipt."""
+        return self.due_at or self.created_at + timedelta(days=deadline_days)
 
 
 def _dt(value: str | None) -> datetime | None:
@@ -318,6 +341,8 @@ class AppealRow:
     assigned_to: int | None
     created_at: datetime
     closed_at: datetime | None
+    status: str = "new"
+    due_at: datetime | None = None  # extended deadline, None = the usual one
 
 
 def _attachment(r: aiosqlite.Row) -> Attachment:
@@ -369,6 +394,32 @@ class Database:
         await self._migrate_attachments()
         await self._migrate_appeals_status()
         await self._migrate_assignment()
+        await self._add_columns("appeals", APPEAL_EXTENSION_COLUMNS)
+        await self._migrate_roles_check()
+
+    async def _migrate_roles_check(self) -> None:
+        """Allow the 'viewer' role (reports only): rebuild `roles` with the new CHECK."""
+        async with self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'roles'"
+        ) as cur:
+            (sql,) = await cur.fetchone()
+        if "'viewer'" in sql:
+            return
+        new_sql = sql.replace(
+            "CHECK (role IN ('operator','super'))", "CHECK (role IN ('operator','super','viewer'))"
+        ).replace("CREATE TABLE roles", "CREATE TABLE roles_new", 1)
+        if "'viewer'" not in new_sql or "roles_new" not in new_sql:
+            raise RuntimeError("Unexpected schema of table roles; cannot add the viewer role")
+        try:
+            await self.conn.execute("BEGIN")
+            await self.conn.execute(new_sql)
+            await self.conn.execute("INSERT INTO roles_new SELECT * FROM roles")
+            await self.conn.execute("DROP TABLE roles")
+            await self.conn.execute("ALTER TABLE roles_new RENAME TO roles")
+            await self.conn.commit()
+        except Exception:
+            await self.conn.rollback()
+            raise
 
     async def _migrate_appeals_status(self) -> None:
         async with self.conn.execute(
@@ -656,6 +707,30 @@ class Database:
             return None
         return await self.get_appeal(appeal_id)
 
+    async def extend_deadline(
+        self, appeal_id: int, due_at: datetime, by: int, latest: datetime
+    ) -> Appeal | None:
+        """Extend the deadline of an open appeal once, before its usual deadline passes.
+
+        `latest` is the usual deadline: after it an extension is refused, so a missed
+        deadline cannot be hidden. Returns the updated appeal, or None when refused
+        (closed, already extended, too late, or no such appeal).
+        """
+        closed = ",".join(f"'{s}'" for s in sorted(CLOSED_STATUSES))
+        now = utcnow()
+        if now > latest:
+            return None
+        async with self._write_lock:
+            cur = await self.conn.execute(
+                f"UPDATE appeals SET due_at = ?, extended_by = ?, extended_at = ?, updated_at = ? "
+                f"WHERE id = ? AND due_at IS NULL AND status NOT IN ({closed})",
+                (_iso(due_at), by, now.isoformat(), now.isoformat(), appeal_id),
+            )
+            await self.conn.commit()
+        if cur.rowcount == 0:
+            return None
+        return await self.get_appeal(appeal_id)
+
     # --- two-way messages --------------------------------------------------
     async def add_dialog_message(
         self,
@@ -871,14 +946,15 @@ class Database:
     async def appeals_between(self, start: datetime, end: datetime) -> list[AppealRow]:
         """Appeals received in [start, end)."""
         async with self.conn.execute(
-            "SELECT region, district, assigned_to, created_at, closed_at FROM appeals "
-            "WHERE created_at >= ? AND created_at < ? ORDER BY id",
+            "SELECT region, district, assigned_to, created_at, closed_at, status, due_at "
+            "FROM appeals WHERE created_at >= ? AND created_at < ? ORDER BY id",
             (_iso(start), _iso(end)),
         ) as cur:
             return [
                 AppealRow(
                     r["region"], r["district"], r["assigned_to"],
                     datetime.fromisoformat(r["created_at"]), _dt(r["closed_at"]),
+                    r["status"], _dt(r["due_at"]),
                 )
                 for r in await cur.fetchall()
             ]
@@ -901,7 +977,8 @@ class Database:
 
     async def list_roles(self) -> list[StaffRole]:
         async with self.conn.execute(
-            "SELECT * FROM roles ORDER BY CASE role WHEN 'super' THEN 0 ELSE 1 END, granted_at"
+            "SELECT * FROM roles ORDER BY "
+            "CASE role WHEN 'super' THEN 0 WHEN 'operator' THEN 1 ELSE 2 END, granted_at"
         ) as cur:
             return [_staff_role(r) for r in await cur.fetchall()]
 
@@ -985,7 +1062,7 @@ class Database:
         async with self._write_lock:
             cur = await self.conn.execute(
                 "UPDATE roles SET role = CASE role WHEN 'operator' THEN 'super' ELSE 'operator' END, "
-                "granted_by = ?, granted_at = ? WHERE user_id = ?",
+                "granted_by = ?, granted_at = ? WHERE user_id = ? AND role IN ('operator','super')",
                 (by, utcnow().isoformat(), user_id),
             )
             if not cur.rowcount:
@@ -1039,7 +1116,7 @@ class Database:
             await self.conn.commit()
 
 
-ROLES = ("operator", "super")
+ROLES = ("operator", "super", "viewer")
 
 
 def _staff_role(r) -> StaffRole:

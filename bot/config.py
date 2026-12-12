@@ -40,6 +40,9 @@ class Config:
     redis_url: str | None = None
     # Deadline to resolve an appeal, counted from the moment it was received.
     deadline_days: int = 15
+    # When the law allows extra checking, an operator may extend the deadline once,
+    # to this many days after receipt ("one month").
+    extended_deadline_days: int = 30
     # Closed (or still open) up to this many days past the deadline: yellow; more: red.
     deadline_grace_days: int = 3
     # The rating in the weekly report covers appeals received in the last N days.
@@ -96,6 +99,7 @@ def load_config() -> Config:
         disk_min_free_mb=int(os.getenv("DISK_MIN_FREE_MB", "500")),
         redis_url=os.getenv("REDIS_URL", "").strip() or None,
         deadline_days=_positive("DEADLINE_DAYS", "15"),
+        extended_deadline_days=_positive("EXTENDED_DEADLINE_DAYS", "30"),
         deadline_grace_days=_positive("DEADLINE_GRACE_DAYS", "3", minimum=0),
         rating_days=_positive("RATING_DAYS", "90"),
         weekly_report_weekday=_weekday(os.getenv("WEEKLY_REPORT_WEEKDAY", "0")),

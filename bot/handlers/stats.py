@@ -1,4 +1,10 @@
-"""Control group: responsible persons per region (/masul) and reports (/hisobot)."""
+"""Responsible persons per region (/masul) and reports (/hisobot).
+
+- Control group: /masul, /masul_ochir, /hisobot (last 7 days or a date range).
+- Private chat: /hisobot for the owner, super admins and report viewers: buttons for
+  the current / previous week, month, half-year and year, or a date range. These
+  reports show the republic total, every region (zeros too) and its districts.
+"""
 import logging
 from datetime import datetime, timedelta
 from html import escape
@@ -13,10 +19,16 @@ from aiogram.types import CallbackQuery, Message, User
 from bot import texts
 from bot.config import Config
 from bot.db import Database, utcnow
-from bot.keyboards import MasulCb, masul_regions_kb
+from bot.keyboards import MasulCb, ReportCb, masul_regions_kb, report_menu_kb
 from bot.regions import REGIONS, find_region
 from bot.services import access
-from bot.services.report import build_report, local_midnight, render_report, send_report
+from bot.services.report import (
+    build_report,
+    local_midnight,
+    period_report_text,
+    render_report,
+    send_report,
+)
 
 log = logging.getLogger(__name__)
 router = Router(name="stats")
@@ -246,3 +258,61 @@ async def on_report(
         rating_start=rating_start, rating_end=rating_end, now=now,
     )
     await send_report(bot, message.chat.id, render_report(report), reply_to=message.message_id)
+
+
+# --- private chat: period reports for the owner and the people the owner allowed ---------
+async def _report_denial(db: Database, config: Config, user: User | None) -> str | None:
+    if not access.enabled(config):
+        return texts.ACCESS_OFF
+    if await access.can_view_reports(db, config, user.id if user else None):
+        return None
+    return texts.REPORT_PRIVATE_DENIED
+
+
+@router.message(Command("hisobot"), F.chat.type == "private")
+async def on_private_report(
+    message: Message, command: CommandObject, db: Database, config: Config, bot: Bot
+) -> None:
+    denial = await _report_denial(db, config, message.from_user)
+    if denial is not None:
+        await message.answer(denial)
+        return
+    if not command.args:
+        await message.answer(texts.REPORT_MENU, reply_markup=report_menu_kb())
+        return
+    period = parse_range(command.args, ZoneInfo(config.timezone))
+    if period is None:
+        await message.answer(texts.REPORT_BAD_ARGS)
+        return
+    start, end = period
+    if end - start > timedelta(days=MAX_REPORT_DAYS):
+        await message.answer(texts.REPORT_RANGE_TOO_LONG.format(max=MAX_REPORT_DAYS))
+        return
+    report = await build_report(
+        db, config, title=texts.REPORT_ON_DEMAND, start=start, end=end,
+        rating_start=start, rating_end=end, now=utcnow(), full=True,
+    )
+    await send_report(bot, message.chat.id, render_report(report))
+
+
+@router.callback_query(ReportCb.filter())
+async def on_report_period(
+    call: CallbackQuery, callback_data: ReportCb, db: Database, config: Config, bot: Bot
+) -> None:
+    if call.message is None or call.message.chat.type != "private":
+        await call.answer()
+        return
+    # Rights are checked again on every press: a removed person loses access at once.
+    denial = await _report_denial(db, config, call.from_user)
+    if denial is not None:
+        await call.answer(denial, show_alert=True)
+        return
+    if callback_data.period not in texts.REPORT_PERIOD_TITLES or callback_data.prev not in (0, 1):
+        await call.answer()
+        return
+    await call.answer(texts.REPORT_MAKING)
+    text = await period_report_text(db, config, callback_data.period, bool(callback_data.prev))
+    log.info(
+        "Period report %s/%s made for %s", callback_data.period, callback_data.prev, call.from_user.id
+    )
+    await send_report(bot, call.message.chat.id, text)

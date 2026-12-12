@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 router = Router(name="access")
 
 REJECT_WAIT = timedelta(hours=24)
-GRANT_ACTIONS = {"op": "operator", "super": "super"}
+GRANT_ACTIONS = {"op": "operator", "super": "super", "view": "viewer"}
 
 
 def _local(moment: datetime, config: Config) -> str:
@@ -121,7 +121,10 @@ async def _decide(
         if request is None:
             return None
         log.info("Role %s granted to %s by owner %s", role, uid, owner.id)
-        notice = texts.ACCESS_GRANTED.format(role=texts.ROLE_NAMES[role])
+        notice = (
+            texts.ACCESS_GRANTED_VIEWER if role == access.VIEWER
+            else texts.ACCESS_GRANTED.format(role=texts.ROLE_NAMES[role])
+        )
         result = texts.OWNER_DECIDED_GRANT.format(role=texts.ROLE_NAMES[role], by=by, time=when)
     await _tell(bot, uid, notice)
     return f"{_who(request.name, request.username)}: {result}"
@@ -186,7 +189,7 @@ async def _panel(db: Database, config: Config):
                     time=_local(r.requested_at, config),
                 )
             )
-    kb = staff_panel_kb([s.user_id for s in staff], [r.user_id for r in pending])
+    kb = staff_panel_kb([(s.user_id, s.role) for s in staff], [r.user_id for r in pending])
     return "\n".join(lines), kb
 
 
@@ -260,8 +263,12 @@ async def on_panel(
             await _redraw(call, db, config)
             return
         if call.message is not None:
+            confirm = (
+                texts.PANEL_CONFIRM_REMOVE_VIEWER if current.role == access.VIEWER
+                else texts.PANEL_CONFIRM_REMOVE
+            )
             await call.message.edit_text(
-                texts.PANEL_CONFIRM_REMOVE.format(
+                confirm.format(
                     name=escape(current.name), role=texts.ROLE_NAMES[current.role]
                 ),
                 reply_markup=confirm_remove_kb(uid),
@@ -276,9 +283,13 @@ async def on_panel(
             await _redraw(call, db, config)
             return
         log.info("Role %s of %s removed by owner %s", removed.role, uid, call.from_user.id)
-        kicked = await _remove_from_group(bot, config, uid)
+        if removed.role == access.VIEWER:
+            # Report viewers are not members of the control group.
+            template = texts.PANEL_REMOVED_VIEWER
+        else:
+            kicked = await _remove_from_group(bot, config, uid)
+            template = texts.PANEL_REMOVED if kicked else texts.PANEL_REMOVED_KICK_FAILED
         await _tell(bot, uid, texts.ACCESS_REMOVED)
-        template = texts.PANEL_REMOVED if kicked else texts.PANEL_REMOVED_KICK_FAILED
         await _redraw(call, db, config, note=template.format(name=escape(removed.name)))
         await call.answer("✅")
         return
