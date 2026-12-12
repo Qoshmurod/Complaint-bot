@@ -1,5 +1,6 @@
 """SQLite persistence layer (aiosqlite)."""
 import asyncio
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -308,7 +309,7 @@ def _dt(value: str | None) -> datetime | None:
 @dataclass(frozen=True)
 class StaffRole:
     user_id: int
-    role: str  # 'operator' / 'super'
+    role: str  # 'operator' / 'super' / 'viewer'
     name: str
     granted_by: int | None
     granted_at: datetime
@@ -1076,8 +1077,14 @@ class Database:
             await self.conn.commit()
         return updated
 
-    async def remove_role(self, user_id: int, by: int) -> StaffRole | None:
-        """Take the role away. Returns what was removed, None if there was nothing."""
+    async def remove_role(
+        self, user_id: int, by: int, only: Collection[str] | None = None
+    ) -> StaffRole | None:
+        """Take the role away. Returns what was removed, None if there was nothing.
+
+        With `only`, the role is removed just when it is one of those (checked under
+        the write lock, so a role changed in the meantime is left alone).
+        """
         async with self._write_lock:
             async with self.conn.execute(
                 "SELECT * FROM roles WHERE user_id = ?", (user_id,)
@@ -1086,6 +1093,8 @@ class Database:
             if row is None:
                 return None
             removed = _staff_role(row)
+            if only is not None and removed.role not in only:
+                return None
             await self.conn.execute("DELETE FROM roles WHERE user_id = ?", (user_id,))
             await self._event(user_id, "remove", removed.role, by)
             await self.conn.commit()

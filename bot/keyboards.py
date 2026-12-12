@@ -231,37 +231,45 @@ class PanelCb(CallbackData, prefix="pnl"):
     uid: int
 
 
-def access_request_kb(uid: int) -> InlineKeyboardMarkup:
+def access_request_kb(uid: int, can_grant_super: bool = True) -> InlineKeyboardMarkup:
+    """Buttons of a new request. Super admins get no ⭐: only the owner gives that role."""
     kb = InlineKeyboardBuilder()
     kb.button(text=texts.BTN_GRANT_OPERATOR, callback_data=AccessCb(action="op", uid=uid))
-    kb.button(text=texts.BTN_GRANT_SUPER, callback_data=AccessCb(action="super", uid=uid))
+    if can_grant_super:
+        kb.button(text=texts.BTN_GRANT_SUPER, callback_data=AccessCb(action="super", uid=uid))
     kb.button(text=texts.BTN_GRANT_VIEWER, callback_data=AccessCb(action="view", uid=uid))
     kb.button(text=texts.BTN_REJECT, callback_data=AccessCb(action="rej", uid=uid))
-    kb.adjust(2, 2)
+    if can_grant_super:
+        kb.adjust(2, 2)
+    else:
+        kb.adjust(2, 1)
     return kb.as_markup()
 
 
 def staff_panel_kb(
-    staff: list[tuple[int, str]], pending: list[int]
+    staff: list[tuple[int, str]], pending: list[int], owner_view: bool = True
 ) -> InlineKeyboardMarkup | None:
     """Rows numbered like the panel text: change/remove per person, then requests.
 
-    `staff` holds (user id, role). Report viewers have no change button: 🔁 only swaps
-    operator and super admin.
+    `staff` holds (user id, role). 🔁 only swaps operator and super admin, so it is shown
+    to the owner only, and never for report viewers. A super admin's panel (owner_view
+    False) has no 🔁 and no ⭐.
     """
     kb = InlineKeyboardBuilder()
     sizes = []
     for n, (uid, role) in enumerate(staff, 1):
-        if role != "viewer":
+        can_change = owner_view and role != "viewer"
+        if can_change:
             kb.button(text=texts.BTN_CHANGE_ROLE.format(n=n), callback_data=PanelCb(action="chg", uid=uid))
         kb.button(text=texts.BTN_REMOVE.format(n=n), callback_data=PanelCb(action="del", uid=uid))
-        sizes.append(1 if role == "viewer" else 2)
+        sizes.append(2 if can_change else 1)
     for n, uid in enumerate(pending, 1):
         kb.button(text=f"👮 {n}", callback_data=PanelCb(action="op", uid=uid))
-        kb.button(text=f"⭐ {n}", callback_data=PanelCb(action="super", uid=uid))
+        if owner_view:
+            kb.button(text=f"⭐ {n}", callback_data=PanelCb(action="super", uid=uid))
         kb.button(text=f"📊 {n}", callback_data=PanelCb(action="view", uid=uid))
         kb.button(text=f"❌ {n}", callback_data=PanelCb(action="rej", uid=uid))
-        sizes.append(4)
+        sizes.append(4 if owner_view else 3)
     if not sizes:
         return None
     kb.adjust(*sizes)

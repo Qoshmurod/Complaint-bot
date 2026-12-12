@@ -270,9 +270,12 @@ REPORT_MENU = (
     "Har bir hisobot ostida 📥 Excel fayl tugmasi bor."
 )
 REPORT_PRIVATE_DENIED = (
-    "⛔ Hisobotni bot egasi, super adminlar va ega ruxsat bergan xodimlar oladi. "
-    "Ruxsat so'rash: /admin"
+    "⛔ Hisobotni bot egasi, super adminlar, hisobot ko'ruvchilar va viloyat "
+    "mas'ullari (o'z viloyati bo'yicha) oladi. Ruxsat so'rash: /admin"
 )
+REPORT_SCOPE_NOTE = "📍 Siz {regions} mas'ulisiz: hisobot faqat shu viloyat bo'yicha."
+REPORT_SCOPE_TITLE = "{title} — {regions}"
+REPORT_SCOPE_TOTAL = "📍 <b>{regions} bo'yicha:</b> {total} ta murojaat"
 REPORT_PERIOD_TITLES = {
     "w": "Haftalik hisobot",
     "m": "Oylik hisobot",
@@ -335,7 +338,7 @@ ROLE_NAMES = {
     "viewer": "Hisobot ko'ruvchi",
     "owner": "Ega",
 }
-ACCESS_SENT = "✅ So'rovingiz bot egasiga yuborildi. Javobni kuting."
+ACCESS_SENT = "✅ So'rovingiz bot egasi va super adminlarga yuborildi. Javobni kuting."
 ACCESS_PENDING = "⏳ So'rovingiz ko'rib chiqilmoqda."
 ACCESS_HAS_ROLE = "Sizning rolingiz: {role}."
 ACCESS_GRANTED = "✅ Sizga «{role}» roli berildi. Nazorat guruhiga qo'shilishni so'rang."
@@ -353,7 +356,7 @@ ACCESS_DENIED_POPUP = "Ruxsat yo'q"
 ACCESS_SUPER_ONLY = "⛔ Bu amal faqat super admin va bot egasiga ruxsat etilgan."
 ACCESS_TRY_LATER = "⏳ So'rovingiz rad etilgan. Yangi so'rovni {time} dan keyin yuborishingiz mumkin."
 ACCESS_OWNER_UNREACHABLE = (
-    "⚠️ So'rovingiz saqlandi, lekin bot egasiga hozir yetkazib bo'lmadi. "
+    "⚠️ So'rovingiz saqlandi, lekin bot egasi va super adminlarga hozir yetkazib bo'lmadi. "
     "Keyinroq qayta urinib ko'ring."
 )
 ACCESS_OFF = "Bu botda rollar yoqilmagan (bot egasi sozlanmagan)."
@@ -373,13 +376,20 @@ BTN_YES = "✅ Ha"
 BTN_NO = "❌ Yo'q"
 PANEL_TITLE = "👥 <b>Xodimlar</b>"
 PANEL_EMPTY = "Hali hech kimga rol berilmagan. Xodim botga /admin yuborsin."
-PANEL_LINE = "{n}. <b>{name}</b> — {role}, {date} (ID <code>{id}</code>)"
+PANEL_LINE = "{n}. <b>{name}</b> — {role}, {date}, berdi: {by} (ID <code>{id}</code>)"
+PANEL_BY_OWNER = "bot egasi"
 PANEL_PENDING_TITLE = "⏳ <b>Kutilayotgan so'rovlar</b>"
 PANEL_PENDING_LINE = "{n}. {who}, ID <code>{id}</code>, {time}"
 PANEL_HELP = (
     "🔁 — rolni almashtirish (operator ↔ super admin), 🗑 — olib tashlash. "
     "Hisobotni (/hisobot) ega, super adminlar va hisobot ko'ruvchilar oladi."
 )
+PANEL_HELP_SUPER = (
+    "🗑 — olib tashlash. Siz operator va hisobot ko'ruvchi rollarini bera olasiz va "
+    "olib tashlay olasiz. Super admin rolini faqat bot egasi beradi."
+)
+PANEL_EMPTY_SUPER = "Hali operator yoki hisobot ko'ruvchi yo'q. Xodim botga /admin yuborsin."
+ACCESS_OWNER_ONLY_ROLE = "Bu rolni faqat bot egasi beradi va oladi"
 PANEL_CONFIRM_REMOVE = "🗑 <b>{name}</b> ({role}) rolini olib tashlaysizmi? Nazorat guruhidan ham chiqariladi."
 PANEL_CONFIRM_REMOVE_VIEWER = "🗑 <b>{name}</b> ({role}) rolini olib tashlaysizmi?"
 PANEL_REMOVED_VIEWER = "🗑 <b>{name}</b> roli olib tashlandi."

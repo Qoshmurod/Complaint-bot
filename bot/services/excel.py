@@ -9,6 +9,8 @@ citizens' data. Sheets:
               outcomes and its share in the region and the republic;
 - Reyting:   the responsible-person rating with outcome counts and the score.
 Outcomes and the score are explained in bot.services.report.
+A report limited to some regions (a regional responsible person's) lists only those
+regions; "Respublika" in totals and shares is then replaced by the region name(s).
 
 Text that comes from people (names) is always written as a plain string, so a name
 that starts with "=" cannot become a formula when the file is opened.
@@ -27,7 +29,6 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.worksheet import Worksheet
 
-from bot.regions import REGIONS
 from bot.services.report import (
     EXTENDED,
     GREEN,
@@ -157,11 +158,11 @@ def _summary(ws: Worksheet, report: Report) -> None:
     s, c = report.statuses, report.colours
     open_count = report.total - s["resolved"] - s["rejected"]
     rows = [
-        ["Respublika bo'yicha jami murojaatlar", (report.total, {"bold": True})],
+        [f"{report.area} bo'yicha jami murojaatlar", (report.total, {"bold": True})],
         ["Hal qilindi", s["resolved"]],
         ["Rad etildi", s["rejected"]],
         ["Ko'rib chiqilmoqda", open_count],
-        ["Respublika balli (0–100)", _score_cell(report.republic)],
+        [f"{report.area} balli (0–100)", _score_cell(report.republic)],
     ]
     row = _table(ws, row, ["Ko'rsatkich", "Soni"], rows, widths=[44, 14])
     row += 1
@@ -217,11 +218,12 @@ def _regions(ws: Worksheet, report: Report) -> None:
             [place, region, tally.total, (_ratio(tally.total, report.total), {"fmt": PERCENT})]
             + _colour_cells(tally.counts) + [_score_cell(tally)]
         )
-    known = [name for name, _ in REGIONS.values()]
+    known = report.known_regions()
     for region in sorted((r for r in known if r not in report.regions), key=_region_order):
         rows.append(["—", region, 0, (0.0, {"fmt": PERCENT})] + _colour_cells(Counter()) + ["—"])
     rows.append(
-        ["", ("Respublika bo'yicha", {"bold": True}), (report.total, {"bold": True}),
+        ["", ("Jami" if report.scope else "Respublika bo'yicha", {"bold": True}),
+         (report.total, {"bold": True}),
          (1.0 if report.total else 0.0, {"fmt": PERCENT, "bold": True})]
         + _colour_cells(report.republic.counts) + [_score_cell(report.republic)]
     )
@@ -276,7 +278,8 @@ def _districts(ws: Worksheet, report: Report) -> None:
         return
     headers = (
         ["O'rin", "Viloyat", "Tuman / shahar", "Murojaatlar", "Viloyatdagi ulushi",
-         "Respublikadagi ulushi"] + _colour_headers() + ["Ball"]
+         "Jami ichidagi ulushi" if report.scope else "Respublikadagi ulushi"]
+        + _colour_headers() + ["Ball"]
     )
     _table(ws, row, headers, rows, widths=[7, 28, 28, 13, 12, 14, 13, 13, 15, 15, 13, 9])
     ws.auto_filter.ref = f"A{row}:{get_column_letter(len(headers))}{row + len(rows)}"

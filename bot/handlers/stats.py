@@ -264,25 +264,39 @@ async def on_report(
     await send_report(bot, message.chat.id, render_report(report), reply_to=message.message_id)
 
 
-# --- private chat: period reports for the owner and the people the owner allowed ---------
-async def _report_denial(db: Database, config: Config, user: User | None) -> str | None:
+# --- private chat: period reports -----------------------------------------------------------
+# Owner, super admins and report viewers get the whole republic; a regional responsible
+# person (/masul) gets only their own region(s). Rights are read again on every command
+# and button press, so a removed person loses access at once.
+async def _report_access(
+    db: Database, config: Config, user: User | None
+) -> tuple[str | None, tuple[str, ...] | None]:
+    """(denial text, None) when refused; (None, None) for the whole republic;
+    (None, region names) for a responsible person limited to their region(s)."""
     if not access.enabled(config):
-        return texts.ACCESS_OFF
-    if await access.can_view_reports(db, config, user.id if user else None):
-        return None
-    return texts.REPORT_PRIVATE_DENIED
+        return texts.ACCESS_OFF, None
+    uid = user.id if user else None
+    if await access.can_view_reports(db, config, uid):
+        return None, None
+    regions = await access.responsible_regions(db, uid)
+    if regions:
+        return None, regions
+    return texts.REPORT_PRIVATE_DENIED, None
 
 
 @router.message(Command("hisobot"), F.chat.type == "private")
 async def on_private_report(
     message: Message, command: CommandObject, db: Database, config: Config, bot: Bot
 ) -> None:
-    denial = await _report_denial(db, config, message.from_user)
+    denial, regions = await _report_access(db, config, message.from_user)
     if denial is not None:
         await message.answer(denial)
         return
     if not command.args:
-        await message.answer(texts.REPORT_MENU, reply_markup=report_menu_kb())
+        menu = texts.REPORT_MENU
+        if regions:
+            menu += "\n\n" + texts.REPORT_SCOPE_NOTE.format(regions=escape(", ".join(regions)))
+        await message.answer(menu, reply_markup=report_menu_kb())
         return
     period = parse_range(command.args, ZoneInfo(config.timezone))
     if period is None:
@@ -294,7 +308,7 @@ async def on_private_report(
         return
     report = await build_report(
         db, config, title=texts.REPORT_ON_DEMAND, start=start, end=end,
-        rating_start=start, rating_end=end, now=utcnow(), full=True,
+        rating_start=start, rating_end=end, now=utcnow(), full=True, regions=regions,
     )
     a, b = period_code(start, end, ZoneInfo(config.timezone))
     await send_report(
@@ -311,7 +325,7 @@ async def on_report_period(
         await call.answer()
         return
     # Rights are checked again on every press: a removed person loses access at once.
-    denial = await _report_denial(db, config, call.from_user)
+    denial, regions = await _report_access(db, config, call.from_user)
     if denial is not None:
         await call.answer(denial, show_alert=True)
         return
@@ -319,9 +333,12 @@ async def on_report_period(
         await call.answer()
         return
     await call.answer(texts.REPORT_MAKING)
-    report = await period_report(db, config, callback_data.period, bool(callback_data.prev))
+    report = await period_report(
+        db, config, callback_data.period, bool(callback_data.prev), regions=regions
+    )
     log.info(
-        "Period report %s/%s made for %s", callback_data.period, callback_data.prev, call.from_user.id
+        "Period report %s/%s made for %s%s", callback_data.period, callback_data.prev,
+        call.from_user.id, f" (regions: {', '.join(regions)})" if regions else "",
     )
     await send_report(
         bot, call.message.chat.id, render_report(report),
@@ -340,10 +357,15 @@ def _range_from_codes(a: str, b: str, config: Config) -> tuple[datetime, datetim
     return local_midnight(first, tz), local_midnight(last + timedelta(days=1), tz)
 
 
-async def _excel_report(db: Database, config: Config, data: ExcelCb) -> Report | None:
-    """The report the Excel button stands for: made again now, so it is up to date."""
+async def _excel_report(
+    db: Database, config: Config, data: ExcelCb, regions: tuple[str, ...] | None = None
+) -> Report | None:
+    """The report the Excel button stands for: made again now, so it is up to date.
+
+    `regions` comes from the presser's rights at the moment of the press, never from
+    the button."""
     if data.period in texts.REPORT_PERIOD_TITLES and data.prev in (0, 1):
-        return await period_report(db, config, data.period, bool(data.prev))
+        return await period_report(db, config, data.period, bool(data.prev), regions=regions)
     if data.period == "d":
         bounds = _range_from_codes(data.a, data.b, config)
         if bounds is None:
@@ -351,7 +373,7 @@ async def _excel_report(db: Database, config: Config, data: ExcelCb) -> Report |
         start, end = bounds
         return await build_report(
             db, config, title=texts.REPORT_ON_DEMAND, start=start, end=end,
-            rating_start=start, rating_end=end, now=utcnow(), full=True,
+            rating_start=start, rating_end=end, now=utcnow(), full=True, regions=regions,
         )
     return None
 
@@ -364,11 +386,11 @@ async def on_report_excel(
         await call.answer()
         return
     # Rights are checked again on every press, as for the text report.
-    denial = await _report_denial(db, config, call.from_user)
+    denial, regions = await _report_access(db, config, call.from_user)
     if denial is not None:
         await call.answer(denial, show_alert=True)
         return
-    report = await _excel_report(db, config, callback_data)
+    report = await _excel_report(db, config, callback_data, regions)
     if report is None:
         await call.answer()
         return

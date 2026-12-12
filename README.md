@@ -20,9 +20,9 @@ Stack: Python 3.11+, aiogram 3, SQLite (aiosqlite), optional Redis for FSM state
 | 11 | FSM state in Redis when `REDIS_URL` is set (forms survive restarts) | `main.py` |
 | 12 | Responsible person per region; new appeals assigned automatically (`/masul`) | `handlers/stats.py`, `db.py` |
 | 13 | Weekly report every Monday + `/hisobot`: counts by region/district, rating with 🟢/🟡/🔴 | `services/report.py` |
-| 14 | Access control: owner, super admin and operator roles approved by the owner (`/admin`, `/adminlar`) | `handlers/access.py`, `services/access.py` |
+| 14 | Access control: owner, super admin, operator and report viewer roles (`/admin`, `/adminlar`); super admins manage operators and report viewers | `handlers/access.py`, `services/access.py` |
 | 15 | Deadline extension to one month (extra checking allowed by law), counted in the rating | `handlers/admin.py`, `services/deadline.py` |
-| 16 | Period reports in a private chat (week / month / half-year / year) for the owner, super admins and report viewers | `handlers/stats.py`, `services/report.py` |
+| 16 | Period reports in a private chat (week / month / half-year / year) for the owner, super admins and report viewers; a regional responsible person gets their own region only | `handlers/stats.py`, `services/report.py` |
 | 17 | Excel (.xlsx) version of every private report: summary, regions, districts, rating, charts | `handlers/stats.py`, `services/excel.py` |
 
 ## Setup
@@ -64,7 +64,7 @@ to use memory storage (fine for local testing).
 (name → phone) → text (20–3500 chars) → attachments (≤10) → preview → **Yuborish** → number `№000123`.
 
 Commands: `/start`, `/new`, `/status`, `/cancel`, `/help`, `/id`; staff: `/admin`;
-owner: `/adminlar`; owner, super admins and report viewers: `/hisobot` (private chat); in group: `/id`, `/masul`, `/masul_ochir`, `/hisobot`.
+owner and super admins: `/adminlar`; owner, super admins, report viewers and regional responsible persons (own region): `/hisobot` (private chat); in group: `/id`, `/masul`, `/masul_ochir`, `/hisobot`.
 
 **Write about this appeal.** `/status` (*📋 Mening murojaatlarim*) lists the citizen's
 last 10 appeals. Each open appeal gets a button *✍️ №000123 haqida yozish*. Pressing it
@@ -168,16 +168,29 @@ message would be missed.
 ## Access control
 
 The bot has one **owner** (`OWNER_ID` in `.env`). Nobody can work with appeals unless the
-owner has approved them. Only the role stored in the bot's database counts: Telegram
-group administrator status gives no rights.
+owner or a super admin has approved them. Only the role stored in the bot's database
+counts: Telegram group administrator status gives no rights.
 
 | Action | Report viewer | Operator | Super admin | Owner |
 |---|:-:|:-:|:-:|:-:|
 | Change appeal status (buttons), extend the deadline, reply to the citizen, `#note` | ✘ | ✔ | ✔ | ✔ |
-| `/hisobot` and `/masul` (list) in the control group | ✘ | ✔ | ✔ | ✔ |
-| `/hisobot` in a private chat (week / month / half-year / year reports) | ✔ | ✘ | ✔ | ✔ |
+| `/hisobot` (last 7 days) and `/masul` (list) in the control group | ✘ | ✔ | ✔ | ✔ |
+| `/hisobot` in a private chat (week / month / half-year / year reports) and Excel | ✔ | ✘ | ✔ | ✔ |
 | `/masul` (set), `/masul_ochir` | ✘ | ✘ | ✔ | ✔ |
-| Approve/reject requests, give/change/remove roles, `/adminlar` | ✘ | ✘ | ✘ | ✔ |
+| Approve/reject requests, give and remove the operator and report viewer roles, `/adminlar` | ✘ | ✘ | ✔ | ✔ |
+| Give, remove or change (🔁) the super admin role | ✘ | ✘ | ✘ | ✔ |
+
+The owner has every right. A super admin can do everything an operator and a report
+viewer can, and manages operators and report viewers, but never another super admin or
+the owner.
+
+A **regional responsible person** (set with `/masul`) also gets, in a private chat,
+`/hisobot` and Excel for **their own region(s) only**: region total, its districts,
+statuses, outcomes, scores and the rating of that region. Other regions are not shown.
+Someone who is also a super admin or report viewer keeps the whole report. The right is
+read again on every command and button press, so it ends at once when the person is
+removed with `/masul_ochir` or another person takes the region. Being responsible gives
+no rights in the control group.
 
 A **report viewer** (*📊 Hisobot ko'ruvchi*) only gets reports from the bot in a private
 chat, for example a manager outside the control group. They have no rights in the group,
@@ -185,14 +198,18 @@ are not removed from it when the role is taken away, and have no 🔁 button (�
 operator and super admin).
 
 **Getting access.** A staff member opens the bot in a private chat and sends `/admin`.
-The owner gets a message with name, @username, Telegram id and time, and four buttons:
-*👮 Operator*, *⭐ Super admin*, *📊 Hisobot ko'ruvchi*, *❌ Rad etish*. Both sides are told the result. One waiting
+The owner and every super admin get a message with name, @username, Telegram id and time.
+The owner's has four buttons: *👮 Operator*, *⭐ Super admin*, *📊 Hisobot ko'ruvchi*,
+*❌ Rad etish*; a super admin's has no *⭐*. The first decision wins; a later press on
+another copy answers *Allaqachon hal qilingan*. Both sides are told the result. One waiting
 request per person; after a rejection a new request is accepted 24 hours later. If the bot
-cannot message the owner, the request stays saved (the owner sees it in `/adminlar`) and
-the person is asked to try later. A button pressed again after the decision does nothing.
+cannot message anyone, the request stays saved (it is shown in `/adminlar`) and the person
+is asked to try later.
 
-**Owner panel.** `/adminlar` (or `/admin` sent by the owner) lists all staff with role and
-date given. Per person: *🔁* changes the role (operator ↔ super admin), *🗑* removes it after
+**Staff panel.** `/adminlar` (or `/admin` sent by the owner or a super admin) lists staff
+with role, date given and who gave it (*berdi: bot egasi* / the super admin's name). The
+owner sees everyone; a super admin sees only operators and report viewers, with no *🔁*
+and no *⭐*. Per person: *🔁* changes the role (operator ↔ super admin, owner only), *🗑* removes it after
 a *✅ Ha / ❌ Yo'q* confirmation. Removal also takes the person out of the control group
 (ban + unban, so they can be invited back later); this needs the bot's *Ban users* right
 in the group, otherwise the owner is told to remove them by hand. The person is notified
@@ -204,9 +221,12 @@ press gets a "Ruxsat yo'q" pop-up; a reply to an appeal is **not** sent to the c
 the bot answers *⛔ Ruxsat yo'q. Botga /admin yuboring.* Messages sent anonymously "as the
 group" cannot be tied to a person and are refused (*turn off anonymous mode*).
 
-**Security.** Every owner button checks that the presser is the owner. Callback data
-carries only the action and the target user id; the current role is always read from the
-database. The owner is not stored in `roles` and cannot be changed or removed from inside
+**Security.** Every panel and request button reads the presser's role (owner or super
+admin) and the target's current role from the database again; a super admin pressing a
+button for the super admin role, for another super admin or for the owner gets *Bu rolni
+faqat bot egasi beradi va oladi*. Removal checks the target's role under the database
+write lock, so a role the owner raised in the meantime is not removed. Callback data
+carries only the action and the target user id. The owner is not stored in `roles` and cannot be changed or removed from inside
 the bot. Every decision is written to `role_events` (never deleted) and to the log.
 
 **Legacy mode.** With `OWNER_ID` empty the bot works as before access control (everyone in

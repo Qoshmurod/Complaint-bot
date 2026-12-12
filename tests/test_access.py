@@ -29,6 +29,7 @@ from tests.test_flow import GROUP, GROUP_CHAT, USER
 OWNER = User(id=111000111, is_bot=False, first_name="Qo'shmurod", last_name="Husanov", username="owner_q")
 BOSS = User(id=222000222, is_bot=False, first_name="Ali", last_name="Valiyev", username="ali_v")
 STRANGER = User(id=333000333, is_bot=False, first_name="Begona")
+NOBODY = User(id=444000444, is_bot=False, first_name="Nomalum")
 ANON = User(id=ANONYMOUS_ADMIN_BOT_ID, is_bot=True, first_name="Group", username="GroupAnonymousBot")
 
 
@@ -188,23 +189,29 @@ def test_4_operator_cannot_change_responsibles_super_admin_can():
 
 
 # --- scenario 5 ------------------------------------------------------------------------
-def test_5_non_owner_cannot_use_approval_buttons():
+def test_5_only_owner_and_super_admins_use_approval_buttons():
     async def scenario():
         async with AccessHarness() as h:
             await h.grant(BOSS, "super")
+            await h.grant(OPERATOR, "op")
             await h.private_text(STRANGER, "/admin")
-            # A forwarded approval message pressed by someone else, a super admin too.
-            for presser in (STRANGER, BOSS):
-                await h.owner_click(AccessCb(action="super", uid=STRANGER.id), user=presser)
+            # A forwarded approval message pressed by an operator or by a person with no role.
+            for presser in (OPERATOR, NOBODY):
+                await h.owner_click(AccessCb(action="op", uid=STRANGER.id), user=presser)
                 await h.owner_click(PanelCb(action="op", uid=STRANGER.id), user=presser)
             assert await h.db.get_role(STRANGER.id) is None
             assert (await h.db.get_access_request(STRANGER.id)).status == "pending"
             assert h.popups().count(texts.ACCESS_DENIED_POPUP) == 4
+            # A super admin cannot give the super admin role.
+            await h.owner_click(AccessCb(action="super", uid=STRANGER.id), user=BOSS)
+            await h.owner_click(PanelCb(action="super", uid=STRANGER.id), user=BOSS)
+            assert await h.db.get_role(STRANGER.id) is None
+            assert h.popups().count(texts.ACCESS_OWNER_ONLY_ROLE) == 2
             # Panel actions on others are refused too, and so is the panel itself.
-            await h.owner_click(PanelCb(action="yes", uid=BOSS.id), user=STRANGER)
+            await h.owner_click(PanelCb(action="yes", uid=BOSS.id), user=OPERATOR)
             assert (await h.db.get_role(BOSS.id)).role == "super"
-            await h.private_text(BOSS, "/adminlar")
-            assert texts.ACCESS_DENIED in h.texts_to(BOSS.id)
+            await h.private_text(OPERATOR, "/adminlar")
+            assert texts.ACCESS_DENIED in h.texts_to(OPERATOR.id)
 
     asyncio.run(scenario())
 

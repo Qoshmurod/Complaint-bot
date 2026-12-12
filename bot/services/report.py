@@ -20,6 +20,10 @@ appeals. Ratings are sorted by score, then by fewer overdue open appeals.
 
 Period reports (week / month / half-year / year, current or previous) add the republic
 total, status counts and every region with its share; see `period_bounds`.
+
+A report can be limited to some regions (`regions`): a regional responsible person gets
+only their own region(s) in a private chat. Appeals, districts and the rating then hold
+nothing from other regions, and totals and shares are those of the region(s).
 """
 import asyncio
 import logging
@@ -172,6 +176,19 @@ class Report:
     # Bounds of the report period in UTC (used for the Excel file name).
     start: datetime | None = None
     end: datetime | None = None
+    # Region names the report is limited to; empty = the whole republic.
+    scope: tuple[str, ...] = ()
+
+    @property
+    def area(self) -> str:
+        """What the totals cover: "Respublika" or the region name(s)."""
+        return ", ".join(self.scope) if self.scope else "Respublika"
+
+    def known_regions(self) -> list[str]:
+        """Regions a full report lists, zeros too: every region, or those of the scope."""
+        if self.scope:
+            return list(self.scope)
+        return [name for name, _ in REGIONS.values()]
 
     @property
     def colours(self) -> Counter:
@@ -210,9 +227,18 @@ async def build_report(
     rating_end: datetime,
     now: datetime | None = None,
     full: bool = False,
+    regions: tuple[str, ...] | None = None,
 ) -> Report:
+    """Report of appeals received in [start, end); the rating covers [rating_start, rating_end).
+
+    With `regions`, only appeals and responsible persons of those regions are counted.
+    """
     tz = ZoneInfo(config.timezone)
     now = now or utcnow()
+    scope = tuple(regions or ())
+
+    def wanted(region: str) -> bool:
+        return not scope or region in scope
 
     def judge(row: AppealRow) -> tuple[str, float | None, bool]:
         args = (row.created_at, row.closed_at, now, config.deadline_days, row.due_at)
@@ -223,7 +249,7 @@ async def build_report(
     republic = Tally()
     regions: dict[str, Tally] = defaultdict(Tally)
     districts: dict[tuple[str, str], Tally] = defaultdict(Tally)
-    rows = await db.appeals_between(start, end)
+    rows = [r for r in await db.appeals_between(start, end) if wanted(r.region)]
     for row in rows:
         by_district[row.region][row.district] += 1
         statuses[row.status] += 1
@@ -245,10 +271,12 @@ async def build_report(
 
     rated_rows: list[AppealRow] = await db.appeals_between(rating_start, rating_end)
     for row in rated_rows:
-        score_for(row.region, row.assigned_to).tally.add(*judge(row))
+        if wanted(row.region):
+            score_for(row.region, row.assigned_to).tally.add(*judge(row))
     # Every current responsible person is listed, even with no appeals.
     for code, resp in responsibles.items():
-        score_for(REGIONS[code][0], resp.user_id)
+        if wanted(REGIONS[code][0]):
+            score_for(REGIONS[code][0], resp.user_id)
 
     people = [s for s in scores.values() if s.user_id is not None]
     rated = sorted((s for s in people if s.rated), key=lambda s: rank_key(s.tally, s.region))
@@ -257,6 +285,8 @@ async def build_report(
         (s for s in scores.values() if s.user_id is None),
         key=lambda s: (-_total(s.counts), s.region),
     )
+    if scope:
+        title = texts.REPORT_SCOPE_TITLE.format(title=title, regions=", ".join(scope))
     return Report(
         title=title,
         period=format_period(start, end, tz),
@@ -276,6 +306,7 @@ async def build_report(
         districts=dict(districts),
         start=start,
         end=end,
+        scope=scope,
     )
 
 
@@ -352,7 +383,7 @@ def _regions_lines(report: Report) -> list[str]:
                 counts=_counts(d.counts),
             ))
     if report.full:
-        known = [name for name, _ in REGIONS.values()]
+        known = report.known_regions()
         for region in sorted((r for r in known if r not in report.regions), key=_region_order):
             lines.append(texts.REPORT_REGION_EMPTY.format(region=escape(region)))
     overdue = [(key, d.counts[RED]) for key, d in report.districts.items() if d.counts[RED]]
@@ -373,8 +404,12 @@ def render_report(report: Report) -> str:
     ]
     if report.full:
         open_count = report.total - report.statuses["resolved"] - report.statuses["rejected"]
+        total_line = (
+            texts.REPORT_SCOPE_TOTAL.format(regions=escape(report.area), total=report.total)
+            if report.scope else texts.REPORT_REPUBLIC.format(total=report.total)
+        )
         lines += [
-            texts.REPORT_REPUBLIC.format(total=report.total),
+            total_line,
             texts.REPORT_STATUS_LINE.format(
                 resolved=report.statuses["resolved"], rejected=report.statuses["rejected"],
                 open=open_count,
@@ -518,14 +553,15 @@ def period_bounds(
 
 
 async def period_report(
-    db: Database, config: Config, period: str, previous: bool, now: datetime | None = None
+    db: Database, config: Config, period: str, previous: bool, now: datetime | None = None,
+    regions: tuple[str, ...] | None = None,
 ) -> Report:
     """Full report of a calendar period; the rating covers the same period."""
     now = now or utcnow()
     start, end = period_bounds(period, previous, now, config)
     return await build_report(
         db, config, title=texts.REPORT_PERIOD_TITLES[period], start=start, end=end,
-        rating_start=start, rating_end=end, now=now, full=True,
+        rating_start=start, rating_end=end, now=now, full=True, regions=regions,
     )
 
 

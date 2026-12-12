@@ -1,9 +1,16 @@
 """Who may do what in the control group.
 
-Roles: owner (OWNER_ID in .env), super admin and operator (approved by the owner,
-stored in the `roles` table). Telegram group administrator status gives no rights.
-A report viewer ('viewer') may only get reports in a private chat with the bot; it has
-no rights in the control group.
+Roles: owner (OWNER_ID in .env), super admin, operator and report viewer (stored in
+the `roles` table). Telegram group administrator status gives no rights.
+- Owner: everything. The only one who gives or takes away the super admin role.
+- Super admin: everything an operator and a report viewer may do, plus /masul changes;
+  gives and takes away the operator and report viewer roles (never super admin, never
+  the owner).
+- Operator: works with appeals in the control group, /hisobot there (last 7 days).
+- Report viewer ('viewer'): period reports and Excel in a private chat only; no rights
+  in the control group.
+- A regional responsible person (/masul) gets the period report and Excel of their own
+  region(s) only, in a private chat, as long as they stay responsible.
 Roles are read from the database on every action, so a removed person loses access
 at once, without a restart.
 
@@ -15,6 +22,7 @@ from aiogram.types import Message, User
 from bot import texts
 from bot.config import Config
 from bot.db import Database
+from bot.regions import REGIONS
 
 OWNER = "owner"
 SUPER = "super"
@@ -23,6 +31,11 @@ VIEWER = "viewer"
 LEVEL = {VIEWER: 0, OPERATOR: 1, SUPER: 2, OWNER: 3}
 # Who may get period reports in a private chat with the bot.
 REPORT_ROLES = frozenset({OWNER, SUPER, VIEWER})
+# Who may give and take away which roles (private chat with the bot).
+MANAGES = {
+    OWNER: frozenset({SUPER, OPERATOR, VIEWER}),
+    SUPER: frozenset({OPERATOR, VIEWER}),
+}
 
 # Telegram's placeholder user for messages an anonymous admin sends "as the group".
 ANONYMOUS_ADMIN_BOT_ID = 1087968824
@@ -55,6 +68,34 @@ async def can_view_reports(db: Database, config: Config, user_id: int | None) ->
     if not enabled(config):
         return False
     return await role_of(db, config, user_id) in REPORT_ROLES
+
+
+async def manager_role(db: Database, config: Config, user_id: int | None) -> str | None:
+    """OWNER or SUPER when the person may manage roles, else None (also in legacy mode)."""
+    if not enabled(config):
+        return None
+    role = await role_of(db, config, user_id)
+    return role if role in MANAGES else None
+
+
+def can_manage(actor: str | None, target: str | None) -> bool:
+    """May someone with role `actor` give or take away the role `target`?"""
+    return actor is not None and target in MANAGES.get(actor, ())
+
+
+async def super_admin_ids(db: Database) -> list[int]:
+    return [s.user_id for s in await db.list_roles() if s.role == SUPER]
+
+
+async def responsible_regions(db: Database, user_id: int | None) -> tuple[str, ...]:
+    """Names of the regions the person is responsible for now (/masul), in list order."""
+    if user_id is None:
+        return ()
+    responsibles = await db.list_responsibles()
+    return tuple(
+        REGIONS[code][0] for code in REGIONS
+        if code in responsibles and responsibles[code].user_id == user_id
+    )
 
 
 def is_anonymous(message: Message) -> bool:
