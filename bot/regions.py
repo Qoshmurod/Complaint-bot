@@ -36,14 +36,15 @@ REGIONS: dict[str, tuple[str, list[str]]] = {
         "Namangan shahri",
         "Chortoq tumani", "Chust tumani", "Davlatobod tumani", "Kosonsoy tumani",
         "Mingbuloq tumani", "Namangan tumani", "Norin tumani", "Pop tumani",
-        "To'raqo'rg'on tumani", "Uchqo'rg'on tumani", "Uychi tumani", "Yangiqo'rg'on tumani",
+        "To'raqo'rg'on tumani", "Uchqo'rg'on tumani", "Uychi tumani", "Yangi Namangan tumani",
+        "Yangiqo'rg'on tumani",
     ]),
     "sam": ("Samarqand viloyati", [
         "Samarqand shahri", "Kattaqo'rg'on shahri",
         "Bulung'ur tumani", "Ishtixon tumani", "Jomboy tumani", "Kattaqo'rg'on tumani",
         "Narpay tumani", "Nurobod tumani", "Oqdaryo tumani", "Pastdarg'om tumani",
-        "Paxtachi tumani", "Payariq tumani", "Qo'shrabot tumani", "Samarqand tumani",
-        "Toyloq tumani", "Urgut tumani",
+        "Paxtachi tumani", "Payariq tumani", "Qo'shrabot tumani", "Toyloq tumani",
+        "Urgut tumani",
     ]),
     "bux": ("Buxoro viloyati", [
         "Buxoro shahri", "Kogon shahri",
